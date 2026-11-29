@@ -496,6 +496,23 @@ def test_an_unset_policy_date_is_recorded_as_its_default_and_differs_from_a_run_
     )
 
 
+def test_eog_tool_search_switches_set_the_cuga_settings_and_none_is_set_without_them(monkeypatch):
+    from policy_eval.harness.adapters.itsm import _tool_search_settings
+
+    for name in ("EOG_ALL_TOOLS", "EOG_FC_BIND", "EOG_FT_NAMES", "EOG_FT_COMPACT"):
+        monkeypatch.delenv(name, raising=False)
+    assert _tool_search_settings() == {}
+    monkeypatch.setenv("EOG_FT_COMPACT", "1")
+    assert _tool_search_settings() == {"DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FIND_TOOLS_COMPACT": "true"}
+    monkeypatch.setenv("EOG_FT_NAMES", "1")
+    monkeypatch.setenv("EOG_FC_BIND", "apps")
+    assert _tool_search_settings() == {
+        "DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FIND_TOOLS_COMPACT": "true",
+        "DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FIND_TOOLS_NAMES_LIST": "true",
+        "DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FC_DYNAMIC_TOOLS": "apps",
+    }
+
+
 def test_switches_from_the_shell_are_recorded_and_a_folder_holds_one_set_of_them(tmp_path):
     env = {
         "AB_AGENT_RULES": "1",

@@ -36,7 +36,9 @@ def _tool_search_settings() -> Dict[str, Any]:
     EOG_ALL_TOOLS=1 gives the agent every tool of the domain (eog_env.py), so find_tools turns on and binds every tool of
     each searched app. EOG_FC_BIND overrides the binding (true = only the found tools, "apps" = every tool of each app
     searched). EOG_FT_NAMES=1 makes a find_tools result end with the names of the app's other tools; it needs a cuga that
-    has ``cuga_lite_find_tools_names_list``."""
+    has ``cuga_lite_find_tools_names_list``. EOG_FT_COMPACT=1 makes a find_tools result short (per tool its name, a cut
+    description and the parameter names); it needs a cuga that has ``cuga_lite_find_tools_compact``, and is meant for a
+    binding that gives the found tools their full schema (EOG_ALL_TOOLS=1)."""
     env = os.environ
     out: Dict[str, Any] = {}
     if env.get("EOG_ALL_TOOLS") == "1":
@@ -45,7 +47,45 @@ def _tool_search_settings() -> Dict[str, Any]:
         out[_P + "CUGA_LITE_FC_DYNAMIC_TOOLS"] = env["EOG_FC_BIND"]
     if env.get("EOG_FT_NAMES"):
         out[_P + "CUGA_LITE_FIND_TOOLS_NAMES_LIST"] = "true"
+    if env.get("EOG_FT_COMPACT"):
+        out[_P + "CUGA_LITE_FIND_TOOLS_COMPACT"] = "true"
     return out
+
+
+def _finish_review_hook(ctx: "RunContext", run_dir: Path) -> Any:
+    """EOG_FINISH_REVIEW=1 (experiment, off by default): one review when the agent first wants to finish (polisys
+    ``experimental/finish/finish_review.py``). A model compares the request with the calls the agent made and its reply,
+    with the task's policy (the system prompt) as the reason a skip can be correct. An item counts only when it copies the
+    request sentence that asks for it; only then the agent gets one more turn. The model is the agent's own, or
+    EOG_FINISH_REVIEW_MODEL. Each review is logged in ``finish_review.jsonl`` of the task's working folder."""
+    try:
+        from cuga.policy_layer.experimental.finish.finish_review import FinishReviewHooks
+    except ImportError as e:
+        raise RuntimeError(
+            "EOG_FINISH_REVIEW needs a snapshot whose polisys has experimental/finish/finish_review.py"
+        ) from e
+    from cuga.policy_layer.llm import openai_json_model
+    from cuga.policy_layer.tool_kind import is_write_tool
+
+    model = os.environ.get("EOG_FINISH_REVIEW_MODEL") or ctx.agent_model or os.environ.get("MODEL_NAME")
+    if not model:
+        raise RuntimeError(
+            "EOG_FINISH_REVIEW: no model name (EOG_FINISH_REVIEW_MODEL or the agent's MODEL_NAME)"
+        )
+    log = Path(run_dir) / "finish_review.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+
+    def audit(event: Dict[str, Any]) -> None:
+        with log.open("a") as f:
+            f.write(json.dumps(event, default=str) + "\n")
+
+    return FinishReviewHooks(
+        ctx.request,
+        openai_json_model(model, timeout=180, max_tokens=16000),
+        is_write_tool,
+        audit=audit,
+        policy_fn=lambda: ctx.system_prompt or "",
+    )
 
 
 class ItsmAdapter:
@@ -119,13 +159,23 @@ class ItsmAdapter:
             auto_load_policies=False,
             filesystem_sync=False,
             enable_knowledge=False,
-            **hooks_kwarg(parts),
+            **self._hooks(parts, ctx),
         )
         thread = f"eog-{self.task_id}"
         out = await drive_one_request(agent, parts, ctx.request, thread, timeout, turns, live, self.log)
         if actions is not None:
             out.extra["action_list"] = actions.report()
         return out
+
+    def _hooks(self, parts: "RuntimeParts", ctx: "RunContext") -> Dict[str, Any]:
+        """The policy layer's hooks, plus the final review when EOG_FINISH_REVIEW is set (``_finish_review_hook``)."""
+        kw = hooks_kwarg(parts)
+        if os.environ.get("EOG_FINISH_REVIEW"):
+            kw = {
+                "hooks": list(kw.get("hooks") or [])
+                + [_finish_review_hook(ctx, Path(getattr(ctx, "out_dir", None) or self.run_dir))]
+            }
+        return kw
 
     async def grade(self) -> Score:
         score = itsm_score(await self.env.grade())
