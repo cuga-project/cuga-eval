@@ -19,12 +19,11 @@ mkdir -p "$ROOT"
 
 ```bash
 cd "$ROOT"
-git clone https://github.com/cuga-project/cuga-eval.git    && git -C cuga-eval  checkout policy-eval
+git clone https://github.com/cuga-project/cuga-eval.git    # main
 git clone https://github.com/cuga-project/cuga-agent.git   && git -C cuga-agent checkout policy/integration
 git clone https://github.com/cuga-project/polisys.git      # main
 ```
 
-- cuga-eval: use `main` once this branch is merged.
 - cuga-agent `policy/integration` is `main` plus the open pull requests for lifecycle hooks, dynamic tool binding and the claim retry;
   it holds no policy code.
 - polisys is the policy layer. Its `main` has the finish check and the code guards that the HR profiles `experiments/sw-*` use
@@ -158,6 +157,55 @@ tracker), and no profile that has none of them on. Use `AB_POLICY_DATE=clock` on
 
 Each result records `AB_POLICY_DATE` with the value in effect, also when the shell leaves it unset. A run folder from
 before this (2026-11-24) does not resume under the same `--run`: start a new `--run`, or pass `--rerun-mismatch`.
+
+## The best AutomationBench method (FcV)
+
+CUGA + polisys in function calling, on the 178 policy tasks of `ab-policy-rep178` (a tuning set: its failures were
+traced), DeepSeek-V4.1-Flash, 3 trials per arm, both arms at the same hours:
+
+| Arm | Strict pass | Partial | Runs with a guardrail break | Agent input tokens / task (median) |
+|---|---|---|---|---|
+| FcV (CUGA + polisys) | 84.5% (84.3 / 84.3 / 84.8) | 95.5% | 7.5% | 249k |
+| CUGA alone, app gate and short find_tools | 68.2% | 89.5% | 13.9% | 264k |
+
+FcV against CUGA alone was +15.0 points strict in the paired run of 2026-11-29 (the round before FcV, with the loose
+decision check); FcV's own row is from the next run. No held-out score yet.
+
+What it needs beyond the steps above:
+
+- polisys with the experimental modules of polisys #18 (decision table, decision check) and #19 (given rules, data
+  overview, final review); until they are merged, check out their branches and merge them.
+- cuga-agent with the setting `cuga_lite_find_tools_compact` (cuga-agent #1255) on top of `policy/integration`; without
+  it `AB_FIND_TOOLS_COMPACT` does nothing and the agent reads about 15% more tokens.
+- **The task rules files** (`RULES`): one `<task>.json` per task in the rule format of polisys `docs/rule-format.md`.
+  The measured files were prepared ahead of the run, per task, from the task's own data, and reviewed; they are not in
+  this repository. So the score measures how the rules are shown and checked, not how they are found. With the rules
+  found during the run (online intake, no rules file), earlier CUGA + polisys profiles scored 75.8-77.2% strict.
+
+The switches (each off by default):
+
+| Switch | What it does |
+|---|---|
+| `AB_APP_GATE=1` | Only the tools of the apps the task's workspace has |
+| `AB_FIND_TOOLS_COMPACT=1` | Short find_tools result: name, description, parameter names |
+| `AB_AGENT_RULES=1`, `AB_RECORD_RULES2=1` | General work rules and 7 general record rules in the agent's instructions |
+| `AB_SHOW_DATE=1` | The task's date, with a note to use it for "today" |
+| `AB_RULES_FILE=$RULES`, `AB_RULES_MODE=plain,every,clear3,ownnote` | The task's rules, shown at every model call |
+| `AB_SHOW_RECORDS=1` | Every record of the task's apps at every model call |
+| `AB_DECISION_CHECK=1`, `AB_DECISION_CHECK_STRICT=1` | A model checks the agent's decision rows; a hint is kept only with copied evidence about that record |
+| `AB_ONE_MESSAGE=1` | A second message to the same recipient is held once |
+| `AB_FINISH_REVIEW=1`, `AB_FINISH_REVIEW_NARROW=1` | One review before the first reply |
+| `AB_POLICY_TOOLS_NO_APP=1` | The policy layer's own tool is bound from the first model call |
+
+Run both arms and compare them:
+
+```bash
+cd "$ROOT/cuga-eval"
+SNAP=$SNAP RULES=/path/to/rules HARNESS_PYTHON=$HARNESS_PYTHON benchmarks/policy_eval/launchers/ab_best_method.sh
+$HARNESS_PYTHON benchmarks/policy_eval/paired_trials.py best FcV,CUGA FcV-CUGA
+```
+
+178 tasks x 3 trials x 2 arms take about 4 hours at 90 model calls per minute.
 
 ## Other checkouts the code can read
 
