@@ -108,9 +108,20 @@ def logged_tools(tools: List[Any], log: List[Dict[str, Any]]) -> List[Any]:
     the call."""
     from langchain_core.tools import StructuredTool
 
+    def plain(
+        v: Any,
+    ) -> Any:  # pydantic arguments (rows of a tool's schema) as plain data, for the log and the tool
+        if hasattr(v, "model_dump"):
+            return v.model_dump()
+        if isinstance(v, list):
+            return [plain(x) for x in v]
+        if isinstance(v, dict):
+            return {k: plain(x) for k, x in v.items()}
+        return v
+
     def wrap(tool: Any) -> Any:
         async def call(**kwargs: Any) -> Any:
-            args = {k: v for k, v in kwargs.items() if v is not None}
+            args = {k: plain(v) for k, v in kwargs.items() if v is not None}
             started = time.monotonic()
             out = await tool.ainvoke(args)
             log.append(
