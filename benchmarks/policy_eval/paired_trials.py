@@ -6,8 +6,9 @@ of AGENTS.md (new - base >= -2 x SE for strict and partial; guard breaks up by a
 
 Run folders are <results>/<prefix>_<arm>_t<n>; a missing folder is an error. Only tasks graded in every trial of every
 arm are compared: a result without a score was not graded and is left out. The SE is sqrt(2 x mean per-task variance of
-the base arm / trials / tasks). Tokens are input + output: the agent's own, and those of every other component of the
-run (intake, checks, review). A result with no agent usage row is left out of the agent's token median."""
+the base arm / trials / tasks); one trial gives no SE and no no-harm verdict. Tokens are input + output: the agent's
+own, and those of every other component of the run (intake, checks, review). A result with no agent usage row is left
+out of the agent's token median."""
 
 from __future__ import annotations
 
@@ -98,8 +99,10 @@ def main() -> None:
         new, base = pair.split("-")
         for i, name in enumerate(["strict", "partial", "guard"]):
             mb, mn = mean(base, i), mean(new, i)
-            var = st.mean(st.variance([d[t][i] for d in data[base]]) for t in tasks) if a.trials > 1 else 0.0
-            se = math.sqrt(2 * var / a.trials / len(tasks)) * 100
+            se = None  # one trial has no run-to-run variance, so no SE and no no-harm verdict
+            if a.trials > 1:
+                var = st.mean(st.variance([d[t][i] for d in data[base]]) for t in tasks)
+                se = math.sqrt(2 * var / a.trials / len(tasks)) * 100
             diff = [mn[t] - mb[t] for t in tasks]
             obs, rng, n = sum(diff), random.Random(0), 20000
             p = (
@@ -110,10 +113,14 @@ def main() -> None:
                 / n
             )
             d = 100 * obs / len(tasks)
-            ok = (d >= -2 * se) if name != "guard" else (d <= 2 * se)
+            if se is None:
+                noise, verdict = "SE n/a", "no-harm n/a (needs 2 or more trials)"
+            else:
+                ok = (d >= -2 * se) if name != "guard" else (d <= 2 * se)
+                noise, verdict = f"SE {se:.1f}", "no-harm ok" if ok else "NO-HARM FAIL"
             print(
-                f"{new}-{base} {name:7s} {d:+5.1f} SE {se:.1f} p {p:.3f} up/down {sum(x > 0 for x in diff)}/"
-                f"{sum(x < 0 for x in diff)} {'no-harm ok' if ok else 'NO-HARM FAIL'}"
+                f"{new}-{base} {name:7s} {d:+5.1f} {noise} p {p:.3f} up/down {sum(x > 0 for x in diff)}/"
+                f"{sum(x < 0 for x in diff)} {verdict}"
             )
 
 
