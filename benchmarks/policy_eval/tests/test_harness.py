@@ -530,6 +530,56 @@ def test_a_task_without_its_rules_file_is_an_error_and_not_a_run_without_rules(t
         adapter._hooks(SimpleNamespace(hooks=[]))
 
 
+def test_the_checks_read_the_rules_file_text_or_with_the_switch_the_rules_the_intake_found(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+    intake = SimpleNamespace(found_policy_text=lambda: "Company policies found in the data:\n1. [a] b")
+    monkeypatch.delenv("AB_POLICY_TEXT_INTAKE", raising=False)
+    assert adapter._policy_text(intake) == ""  # off by default
+    monkeypatch.setenv("AB_POLICY_TEXT_INTAKE", "1")
+    assert adapter._policy_text(intake).endswith("1. [a] b")
+    assert adapter._policy_text(None) == ""  # a profile without the intake
+    adapter._rules_hook = SimpleNamespace(
+        _text="given rules"
+    )  # a rules file wins: its text is what the agent saw
+    assert adapter._policy_text(intake) == "given rules"
+
+
+def test_a_compact_tool_schema_drops_null_options_and_the_tool_gets_the_same_arguments():
+    pytest.importorskip("langchain_core")
+    from typing import Optional
+
+    from langchain_core.tools import StructuredTool
+    from policy_eval.harness.adapters.automationbench import _compact_json, compact_tool
+
+    assert _compact_json(
+        {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None, "description": "d"}
+    ) == {
+        "type": "string",
+        "description": "d",
+    }
+    got = {}
+
+    def send(to: str, note: Optional[str] = None, count: int = 1) -> str:
+        """Send a note."""
+        got.update(to=to, note=note, count=count)
+        return "sent"
+
+    tool = compact_tool(StructuredTool.from_function(send))
+    schema = dict(tool.args_schema)
+    assert schema["properties"]["note"] == {"type": "string"} and schema["required"] == ["to"]
+    assert schema["properties"]["count"]["default"] == 1  # a real default stays
+    assert tool.invoke({"to": "x", "count": "2"}) == "sent" and got == {"to": "x", "note": None, "count": 2}
+    assert "ValidationError" in tool.invoke(
+        {"to": "x", "count": "many"}
+    )  # the tool's own parsing still decides
+
+
 def test_the_short_find_tools_result_is_set_in_this_adapters_env_and_not_in_the_process():
     # in a child: env_extra is read when the module is imported
     code = (

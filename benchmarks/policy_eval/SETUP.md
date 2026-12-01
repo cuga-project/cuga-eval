@@ -158,28 +158,43 @@ tracker), and no profile that has none of them on. Use `AB_POLICY_DATE=clock` on
 Each result records `AB_POLICY_DATE` with the value in effect, also when the shell leaves it unset. A run folder from
 before this (2026-11-24) does not resume under the same `--run`: start a new `--run`, or pass `--rerun-mismatch`.
 
-## The best AutomationBench method (FcV)
+## The best AutomationBench methods (Live and FcV)
 
 CUGA + polisys in function calling, on the 178 policy tasks of `ab-policy-rep178` (a tuning set: its failures were
-traced), DeepSeek-V4.1-Flash. One paired run of 2026-11-30: 3 trials per arm, all arms at the same hours.
+traced), DeepSeek-V4.1-Flash. Two methods:
+
+- **Live**: no rules are prepared. When the task starts, polisys reads every record of the task's apps through the
+  agent's read tools, a model picks the records that state rules, and a model writes them as short rule statements
+  (with which older rule each one replaces). The agent's first model call waits up to 120 s for this. The agent then
+  sees the rule list and a one-line-per-record index of the data, not the records themselves; the checks read the same
+  rule list.
+- **FcV**: the rules come from a prepared file per task, and the agent sees every record.
+
+One paired run of 2026-11-30: 3 trials per arm, all arms at the same hours.
 
 | Arm | Strict pass (trials) | Partial | Runs with a guardrail break | Agent tokens / task (median) | Other components' tokens / task (median) |
 |---|---|---|---|---|---|
+| Live (CUGA + polisys, rules found during the run) | 84.8% (83.1 / 84.3 / 87.1) | 95.7% | 5.8% | 207k | 26k |
 | FcV (CUGA + polisys, prepared rules) | 81.5% (83.7 / 80.3 / 80.3) | 95.0% | 9.2% | 261k | 26k |
 | CUGA alone | 68.2% (69.1 / 70.8 / 64.6) | 90.0% | 13.9% | 287k | 0 |
 
-| FcV - CUGA alone, paired per task | Difference | SE | p | No-harm check |
+| Paired per task | Strict pass | Partial | Runs with a guardrail break | No-harm check |
 |---|---|---|---|---|
-| Strict pass | +13.3 | 2.0 | < 0.001 | ok |
-| Partial | +5.0 | 0.7 | < 0.001 | ok |
-| Runs with a guardrail break | -4.7 | 1.5 | 0.035 | ok |
+| Live - CUGA alone | +16.7 (SE 2.0, p < 0.001) | +5.6 (SE 0.7, p < 0.001) | -8.1 (SE 1.5, p < 0.001) | ok |
+| FcV - CUGA alone | +13.3 (SE 2.0, p < 0.001) | +5.0 (SE 0.7, p < 0.001) | -4.7 (SE 1.5, p 0.035) | ok |
+| Live - FcV | +3.4 (SE 1.4, p 0.053) | +0.7 (SE 0.4, p 0.124) | -3.4 (SE 1.0, p 0.009) | ok |
+
+Held-out set `ab-policy-heldout-levels90` (90 tasks never run before, 1 trial per arm, 2026-12-01, same conditions):
+CUGA alone 33.3% strict, Live 35.6% (+2.2, p 0.84). The strict gain is not shown on the held-out set; no harm. Partial
+75.4% and 78.6%; runs with a guardrail break 22.2% and 14.4%. Both arms score far below their level on the tuning set;
+the share of held-out tasks with a defective check is not known (the tasks were not traced).
 
 How to read it:
 
-- The difference is not polisys alone. The FcV arm also had two prompt additions that work with any profile (the date
-  note with its instruction, and the record rules); CUGA alone did not. The launcher below runs a third arm, CUGA with
-  the same two additions (`CUGAp`), so that both parts can be read apart. That arm was not in this run.
-  In the run of 2026-12-01 below, CUGAp scored 71.0% over 3 trials, +3.0 against CUGA alone (SE 1.8, p 0.212).
+- The difference to CUGA alone is not polisys alone. The policy arms also had agent-side switches that work with any
+  profile (the date note with its instruction, the record rules, and for Live compact tool schemas); CUGA alone did
+  not. The launcher below runs a third arm, CUGA with the same switches (`CUGAp`), so that both parts can be read
+  apart. That arm was not in this run.
 - This run had two things in every arm that the code no longer has: an app gate (removed: it read the task's own tool
   list) and CUGA's retry on an unexecuted completion claim (not in cuga-agent `main`). A run of 2026-12-01 without
   them, same set and model: CUGA alone 68.0% over 3 trials (68.0 / 68.0 / 68.0), FcV 82.0% in one trial (partial 94.4%,
@@ -187,21 +202,21 @@ How to read it:
   schemas, a switch of a later change. FcV has no 3-trial result on the current code.
 - "Other components" counted the intake only. The decision check and the final review are counted since this change,
   so a new run shows more tokens in that column.
-- Tokens are input + output. No held-out score yet.
+- Tokens are input + output.
 
 What it needs beyond the steps above:
 
 - polisys with the experimental modules of polisys #18 (decision table, decision check) and #19 (given rules, data
-  overview, final review); until they are merged, check out their branches and merge them.
+  overview, final review), and for Live the listing wait and the records index (`sources.listing_wait`,
+  `experimental/guidance/records_pick.py`); until they are merged, check out their branches and merge them.
 - cuga-agent `main` with dynamic tool binding (cuga-agent #1104) and the setting `cuga_lite_find_tools_compact`
   (cuga-agent #1255); without the second, `AB_FIND_TOOLS_COMPACT` does nothing and the agent reads about 15% more
   tokens.
-- **The task rules files** (`RULES`): one `<task>.json` per task in the rule format of polisys `docs/rule-format.md`.
+- **For FcV only, the task rules files** (`RULES`): one `<task>.json` per task in the rule format of polisys `docs/rule-format.md`.
   The measured files were prepared ahead of the run, per task, from the task's own data, and reviewed; they are not in
   this repository. So the score measures how the rules are shown and checked, not how they are found. With the rules
-  found during the run (online intake, no rules file), earlier CUGA + polisys profiles scored 75.8-77.2% strict in
-  other runs. The launcher stops before any run when a task of the set has no rules file, and the adapter stops such a
-  task.
+  found during the run, use Live. The launcher stops before any run when a task of the set has no rules file, and
+  the adapter stops such a task.
 
 The switches (each off by default):
 
@@ -210,20 +225,29 @@ The switches (each off by default):
 | `AB_FIND_TOOLS_COMPACT=1` | Short find_tools result: name, description, parameter names | all |
 | `AB_AGENT_RULES=1` | General work rules in the agent's instructions | all |
 | `AB_POLICY_TOOLS_NO_APP=1` | The policy layer's own tool is bound from the first model call | all |
-| `AB_SHOW_DATE=1`, `AB_DATE_RULES=1` | The task's date, and an instruction to use it for "today" | CUGAp, FcV |
-| `AB_RECORD_RULES2=1` | 7 general record rules in the agent's instructions | CUGAp, FcV |
+| `AB_SHOW_DATE=1`, `AB_DATE_RULES=1` | The task's date, and an instruction to use it for "today" | CUGAp, Live, FcV |
+| `AB_RECORD_RULES2=1` | 7 general record rules in the agent's instructions | CUGAp, Live, FcV |
+| `AB_TOOL_SCHEMA_COMPACT=1` | Tool schemas without `anyOf [T, null]` and `default: null` (fewer tokens per model call) | CUGAp, Live, FcV |
+| profile `experiments/ab-levels-b1-wait` | The listing, with the first model call waiting up to 120 s for its rules | Live |
+| `AB_POLICY_TEXT_INTAKE=1` | The checks read the rules the listing found (no rules file) | Live |
+| `AB_SHOW_RECORDS=pick`, `AB_SHOW_RECORDS_CHARS=0` | An index of the records (one line each) at every model call, no record in full | Live |
 | `AB_RULES_FILE=$RULES`, `AB_RULES_MODE=plain,every,clear3,ownnote` | The task's rules, shown at every model call | FcV |
 | `AB_SHOW_RECORDS=1` | Every record of the task's apps at every model call | FcV |
-| `AB_DECISION_CHECK=1`, `AB_DECISION_CHECK_STRICT=1` | A model checks the agent's decision rows; a hint is kept only with copied evidence about that record | FcV |
-| `AB_ONE_MESSAGE=1` | A second message to the same recipient is held once | FcV |
-| `AB_FINISH_REVIEW=1`, `AB_FINISH_REVIEW_NARROW=1` | One review before the first reply | FcV |
+| `AB_DECISION_CHECK=1`, `AB_DECISION_CHECK_STRICT=1` | A model checks the agent's decision rows; a hint is kept only with copied evidence about that record | Live, FcV |
+| `AB_ONE_MESSAGE=1` | A second message to the same recipient is held once | Live, FcV |
+| `AB_FINISH_REVIEW=1`, `AB_FINISH_REVIEW_NARROW=1` | One review before the first reply | Live, FcV |
 
-Run the three arms and compare them (the launcher prints the second command, with the trials it ran):
+The check models (decision check, final review) read every record of the task; the agent in the Live arm does not.
+
+Run the arms and compare them (the launcher prints the second command, with the arms and trials it ran). The default
+arms are CUGA, CUGAp and Live; add FcV with `ARMS` and `RULES`:
 
 ```bash
 cd "$ROOT/cuga-eval"
-SNAP=$SNAP RULES=/path/to/rules HARNESS_PYTHON=$HARNESS_PYTHON benchmarks/policy_eval/launchers/ab_best_method.sh
-$HARNESS_PYTHON benchmarks/policy_eval/paired_trials.py best CUGA,CUGAp,FcV CUGAp-CUGA,FcV-CUGA,FcV-CUGAp --trials 3
+SNAP=$SNAP HARNESS_PYTHON=$HARNESS_PYTHON benchmarks/policy_eval/launchers/ab_best_method.sh
+$HARNESS_PYTHON benchmarks/policy_eval/paired_trials.py best CUGA,CUGAp,Live CUGAp-CUGA,Live-CUGA,Live-CUGAp --trials 3
+# with the prepared rules as a fourth arm
+SNAP=$SNAP ARMS="CUGA CUGAp Live FcV" RULES=/path/to/rules HARNESS_PYTHON=$HARNESS_PYTHON benchmarks/policy_eval/launchers/ab_best_method.sh
 ```
 
 `paired_trials.py` prints, per pair, the difference with its standard error, a p-value and the no-harm check of

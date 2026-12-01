@@ -462,6 +462,16 @@ SPECS = [
         "tuning",
         "file",
     ),
+    S(  # fixed list of 2026-11-25: 90 held-out tasks, 15 per domain, never run by any model or profile when drawn; run
+        # once, after the live policy system is frozen
+        "ab-policy-heldout-levels90",
+        "automationbench",
+        f"{AB}/policy_heldout_levels90.json",
+        "tasks",
+        "task",
+        "heldout",
+        "file",
+    ),
     S(  # the 88 added tasks of ab-policy-rep178 alone: they were run, and no method was tuned on them
         "ab-policy-rep178-added",
         "automationbench",
