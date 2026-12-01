@@ -179,8 +179,12 @@ How to read it:
 - The difference is not polisys alone. The FcV arm also had two prompt additions that work with any profile (the date
   note with its instruction, and the record rules); CUGA alone did not. The launcher below runs a third arm, CUGA with
   the same two additions (`CUGAp`), so that both parts can be read apart. That arm was not in this run.
+  In the run of 2026-12-01 below, CUGAp scored 71.0% over 3 trials, +3.0 against CUGA alone (SE 1.8, p 0.212).
 - This run had two things in every arm that the code no longer has: an app gate (removed: it read the task's own tool
-  list) and CUGA's retry on an unexecuted completion claim (not in cuga-agent `main`). A rerun without them is pending.
+  list) and CUGA's retry on an unexecuted completion claim (not in cuga-agent `main`). A run of 2026-12-01 without
+  them, same set and model: CUGA alone 68.0% over 3 trials (68.0 / 68.0 / 68.0), FcV 82.0% in one trial (partial 94.4%,
+  7.9% of runs with a guardrail break, 238k agent tokens). The CUGAp and FcV arms of that run also had compact tool
+  schemas, a switch of a later change. FcV has no 3-trial result on the current code.
 - "Other components" counted the intake only. The decision check and the final review are counted since this change,
   so a new run shows more tokens in that column.
 - Tokens are input + output. No held-out score yet.
