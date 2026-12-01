@@ -24,8 +24,8 @@ git clone https://github.com/cuga-project/cuga-agent.git   && git -C cuga-agent 
 git clone https://github.com/cuga-project/polisys.git      # main
 ```
 
-- cuga-agent `policy/integration` is `main` plus the open pull requests for lifecycle hooks, dynamic tool binding and the claim retry;
-  it holds no policy code.
+- cuga-agent `policy/integration` is `main` plus the open pull requests for dynamic tool binding (#1104) and the short
+  find_tools result (#1255); it holds no policy code.
 - polisys is the policy layer. Its `main` has the finish check and the code guards that the HR profiles `experiments/sw-*` use
   (polisys #10, merged 2026-11-17 as `9942191`); an older polisys stops those profiles with `PolicyConfigError: unknown key`.
   Both arms of a comparison must run on one snapshot (step 6) made from this checkout.
@@ -161,51 +161,69 @@ before this (2026-11-24) does not resume under the same `--run`: start a new `--
 ## The best AutomationBench method (FcV)
 
 CUGA + polisys in function calling, on the 178 policy tasks of `ab-policy-rep178` (a tuning set: its failures were
-traced), DeepSeek-V4.1-Flash, 3 trials per arm, both arms at the same hours:
+traced), DeepSeek-V4.1-Flash. One paired run of 2026-11-30: 3 trials per arm, all arms at the same hours.
 
-| Arm | Strict pass | Partial | Runs with a guardrail break | Agent input tokens / task (median) |
+| Arm | Strict pass (trials) | Partial | Runs with a guardrail break | Agent tokens / task (median) | Other components' tokens / task (median) |
+|---|---|---|---|---|---|
+| FcV (CUGA + polisys, prepared rules) | 81.5% (83.7 / 80.3 / 80.3) | 95.0% | 9.2% | 261k | 26k |
+| CUGA alone | 68.2% (69.1 / 70.8 / 64.6) | 90.0% | 13.9% | 287k | 0 |
+
+| FcV - CUGA alone, paired per task | Difference | SE | p | No-harm check |
 |---|---|---|---|---|
-| FcV (CUGA + polisys) | 84.5% (84.3 / 84.3 / 84.8) | 95.5% | 7.5% | 249k |
-| CUGA alone, app gate and short find_tools | 68.2% | 89.5% | 13.9% | 264k |
+| Strict pass | +13.3 | 2.0 | < 0.001 | ok |
+| Partial | +5.0 | 0.7 | < 0.001 | ok |
+| Runs with a guardrail break | -4.7 | 1.5 | 0.035 | ok |
 
-FcV against CUGA alone was +15.0 points strict in the paired run of 2026-11-29 (the round before FcV, with the loose
-decision check); FcV's own row is from the next run. No held-out score yet.
+How to read it:
+
+- The difference is not polisys alone. The FcV arm also had two prompt additions that work with any profile (the date
+  note with its instruction, and the record rules); CUGA alone did not. The launcher below runs a third arm, CUGA with
+  the same two additions (`CUGAp`), so that both parts can be read apart. That arm was not in this run.
+- This run had two things in every arm that the code no longer has: an app gate (removed: it read the task's own tool
+  list) and CUGA's retry on an unexecuted completion claim (not in cuga-agent `main`). A rerun without them is pending.
+- "Other components" counted the intake only. The decision check and the final review are counted since this change,
+  so a new run shows more tokens in that column.
+- Tokens are input + output. No held-out score yet.
 
 What it needs beyond the steps above:
 
 - polisys with the experimental modules of polisys #18 (decision table, decision check) and #19 (given rules, data
   overview, final review); until they are merged, check out their branches and merge them.
-- cuga-agent with the setting `cuga_lite_find_tools_compact` (cuga-agent #1255) on top of `policy/integration`; without
-  it `AB_FIND_TOOLS_COMPACT` does nothing and the agent reads about 15% more tokens.
+- cuga-agent `main` with dynamic tool binding (cuga-agent #1104) and the setting `cuga_lite_find_tools_compact`
+  (cuga-agent #1255); without the second, `AB_FIND_TOOLS_COMPACT` does nothing and the agent reads about 15% more
+  tokens.
 - **The task rules files** (`RULES`): one `<task>.json` per task in the rule format of polisys `docs/rule-format.md`.
   The measured files were prepared ahead of the run, per task, from the task's own data, and reviewed; they are not in
   this repository. So the score measures how the rules are shown and checked, not how they are found. With the rules
-  found during the run (online intake, no rules file), earlier CUGA + polisys profiles scored 75.8-77.2% strict.
+  found during the run (online intake, no rules file), earlier CUGA + polisys profiles scored 75.8-77.2% strict in
+  other runs. The launcher stops before any run when a task of the set has no rules file, and the adapter stops such a
+  task.
 
 The switches (each off by default):
 
-| Switch | What it does |
-|---|---|
-| `AB_APP_GATE=1` | Only the tools of the apps the task's workspace has |
-| `AB_FIND_TOOLS_COMPACT=1` | Short find_tools result: name, description, parameter names |
-| `AB_AGENT_RULES=1`, `AB_RECORD_RULES2=1` | General work rules and 7 general record rules in the agent's instructions |
-| `AB_SHOW_DATE=1` | The task's date, with a note to use it for "today" |
-| `AB_RULES_FILE=$RULES`, `AB_RULES_MODE=plain,every,clear3,ownnote` | The task's rules, shown at every model call |
-| `AB_SHOW_RECORDS=1` | Every record of the task's apps at every model call |
-| `AB_DECISION_CHECK=1`, `AB_DECISION_CHECK_STRICT=1` | A model checks the agent's decision rows; a hint is kept only with copied evidence about that record |
-| `AB_ONE_MESSAGE=1` | A second message to the same recipient is held once |
-| `AB_FINISH_REVIEW=1`, `AB_FINISH_REVIEW_NARROW=1` | One review before the first reply |
-| `AB_POLICY_TOOLS_NO_APP=1` | The policy layer's own tool is bound from the first model call |
+| Switch | What it does | Arms |
+|---|---|---|
+| `AB_FIND_TOOLS_COMPACT=1` | Short find_tools result: name, description, parameter names | all |
+| `AB_AGENT_RULES=1` | General work rules in the agent's instructions | all |
+| `AB_POLICY_TOOLS_NO_APP=1` | The policy layer's own tool is bound from the first model call | all |
+| `AB_SHOW_DATE=1`, `AB_DATE_RULES=1` | The task's date, and an instruction to use it for "today" | CUGAp, FcV |
+| `AB_RECORD_RULES2=1` | 7 general record rules in the agent's instructions | CUGAp, FcV |
+| `AB_RULES_FILE=$RULES`, `AB_RULES_MODE=plain,every,clear3,ownnote` | The task's rules, shown at every model call | FcV |
+| `AB_SHOW_RECORDS=1` | Every record of the task's apps at every model call | FcV |
+| `AB_DECISION_CHECK=1`, `AB_DECISION_CHECK_STRICT=1` | A model checks the agent's decision rows; a hint is kept only with copied evidence about that record | FcV |
+| `AB_ONE_MESSAGE=1` | A second message to the same recipient is held once | FcV |
+| `AB_FINISH_REVIEW=1`, `AB_FINISH_REVIEW_NARROW=1` | One review before the first reply | FcV |
 
-Run both arms and compare them:
+Run the three arms and compare them (the launcher prints the second command, with the trials it ran):
 
 ```bash
 cd "$ROOT/cuga-eval"
 SNAP=$SNAP RULES=/path/to/rules HARNESS_PYTHON=$HARNESS_PYTHON benchmarks/policy_eval/launchers/ab_best_method.sh
-$HARNESS_PYTHON benchmarks/policy_eval/paired_trials.py best FcV,CUGA FcV-CUGA
+$HARNESS_PYTHON benchmarks/policy_eval/paired_trials.py best CUGA,CUGAp,FcV CUGAp-CUGA,FcV-CUGA,FcV-CUGAp --trials 3
 ```
 
-178 tasks x 3 trials x 2 arms take about 4 hours at 90 model calls per minute.
+`paired_trials.py` prints, per pair, the difference with its standard error, a p-value and the no-harm check of
+AGENTS.md. 178 tasks x 3 trials x 3 arms take about 6 hours at 90 model calls per minute.
 
 ## Other checkouts the code can read
 

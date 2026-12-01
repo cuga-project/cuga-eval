@@ -1,11 +1,13 @@
 """Paired comparison of arms run with several trials on the same tasks: strict pass, partial score, guardrail breaks and
-the agent's input tokens per task, and for each pair the difference with its standard error, a permutation p-value and
-the no-harm check of AGENTS.md (new - base >= -2 x SE for strict and partial; guard breaks up by at most 2 x SE).
+tokens per task, and for each pair the difference with its standard error, a permutation p-value and the no-harm check
+of AGENTS.md (new - base >= -2 x SE for strict and partial; guard breaks up by at most 2 x SE).
 
     python paired_trials.py <prefix> <arm,arm,...> <new-base,...> [--trials 3] [--results harness/results]
 
-Run folders are <results>/<prefix>_<arm>_t<n>. Only tasks graded in every trial of every arm are compared. The SE is
-sqrt(2 x mean per-task variance of the base arm / trials / tasks)."""
+Run folders are <results>/<prefix>_<arm>_t<n>; a missing folder is an error. Only tasks graded in every trial of every
+arm are compared: a result without a score was not graded and is left out. The SE is sqrt(2 x mean per-task variance of
+the base arm / trials / tasks). Tokens are input + output: the agent's own, and those of every other component of the
+run (intake, checks, review). A result with no agent usage row is left out of the agent's token median."""
 
 from __future__ import annotations
 
@@ -16,27 +18,38 @@ import math
 import os
 import random
 import statistics as st
-from typing import Dict, List, Tuple
+import sys
+from typing import Dict, List, Optional, Tuple
 
-Row = Tuple[float, float, float, float]  # strict, partial, guard broken, agent input tokens
+Row = Tuple[
+    float, float, float, Optional[float], float
+]  # strict, partial, guard broken, agent tokens, other tokens
+
+
+def tokens(row: Dict) -> float:
+    return float((row.get("input_tokens") or 0) + (row.get("output_tokens") or 0))
 
 
 def load(results: str, prefix: str, arm: str, trials: int) -> List[Dict[str, Row]]:
     out = []
     for t in range(1, trials + 1):
         d: Dict[str, Row] = {}
-        for f in glob.glob(os.path.join(results, f"{prefix}_{arm}_t{t}", "*.json")):
+        folder = os.path.join(results, f"{prefix}_{arm}_t{t}")
+        if not os.path.isdir(folder):
+            sys.exit(f"missing run folder: {folder} (arm {arm}, trial {t} of --trials {trials})")
+        for f in glob.glob(os.path.join(folder, "*.json")):
             with open(f) as fh:
                 x = json.load(fh)
-            s = x.get("score") or {}
-            if x.get("error") and not s:
+            s = x.get("score")
+            if not s:  # not graded (an error, a timeout before grading): not a failure
                 continue
-            u = (x.get("usage_by_component") or {}).get("agent") or {}
+            usage = x.get("usage_by_component") or {}
             d[os.path.basename(f)[:-5]] = (
                 float(bool(s.get("pass"))),
                 float(s.get("partial") or 0),
                 float((s.get("guardrails_broken") or 0) > 0),
-                float(u.get("input_tokens") or 0),
+                tokens(usage["agent"]) if usage.get("agent") else None,
+                sum(tokens(row) for name, row in usage.items() if name != "agent"),
             )
         out.append(d)
     return out
@@ -62,17 +75,24 @@ def main() -> None:
         len(tasks),
     )
     if not tasks:
-        return
+        sys.exit("no task is graded in every trial of every arm: nothing to compare")
 
     def mean(arm: str, i: int) -> Dict[str, float]:
         return {t: st.mean(d[t][i] for d in data[arm]) for t in tasks}
 
+    def median_k(arm: str, i: int) -> str:  # per task: the mean of the trials that have the value
+        per_task = [[d[t][i] for d in data[arm] if d[t][i] is not None] for t in tasks]
+        values = [st.mean(v) for v in per_task if v]
+        return f"{st.median(values) / 1000:.0f}k" if values else "none"
+
     for arm in arms:
         trials = [round(100 * st.mean(d[t][0] for t in tasks), 1) for d in data[arm]]
+        no_agent = sum(d[t][3] is None for d in data[arm] for t in tasks)
         print(
             f"{arm:6s} strict {trials} mean {100 * st.mean(mean(arm, 0).values()):.1f}"
             f" partial {100 * st.mean(mean(arm, 1).values()):.1f} guard {100 * st.mean(mean(arm, 2).values()):.1f}"
-            f" agent input tokens/task median {st.median(mean(arm, 3).values()) / 1000:.0f}k"
+            f" | tokens/task median: agent {median_k(arm, 3)}, other components {median_k(arm, 4)}"
+            + (f" ({no_agent} results without agent usage left out)" if no_agent else "")
         )
     for pair in [p for p in a.pairs.split(",") if p]:
         new, base = pair.split("-")
