@@ -496,6 +496,59 @@ def test_an_unset_policy_date_is_recorded_as_its_default_and_differs_from_a_run_
     )
 
 
+def test_the_checks_an_adapter_builds_itself_report_their_tokens():
+    from policy_eval.harness.adapters.automationbench import check_usage
+
+    def model(name, calls, tokens_in, tokens_out):
+        made = lambda system, user: ""  # noqa: E731
+        made.model_name = name
+        made.usage = {"calls": calls, "input_tokens": tokens_in, "output_tokens": tokens_out}
+        return made
+
+    rows = check_usage([("decision_check", model("m1", 2, 100, 10)), ("finish_review", model("m1", 0, 0, 0))])
+    assert rows == {
+        "decision_check": {"model": "m1", "calls": 2, "input_tokens": 100, "output_tokens": 10},
+        "finish_review": {"model": "m1", "calls": 0, "input_tokens": 0, "output_tokens": 0},
+    }
+    assert check_usage([]) == {}  # an arm without these checks adds no row
+
+
+def test_a_task_without_its_rules_file_is_an_error_and_not_a_run_without_rules(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    for switch in ("AB_SHOW_RECORDS", "AB_DECISION_CHECK", "AB_ONE_MESSAGE", "AB_FINISH_REVIEW"):
+        monkeypatch.delenv(switch, raising=False)
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+    adapter.task_id = "task-with-no-file"
+    monkeypatch.setenv("AB_RULES_FILE", str(tmp_path))
+    with pytest.raises(FileNotFoundError, match="task-with-no-file"):
+        adapter._hooks(SimpleNamespace(hooks=[]))
+    monkeypatch.setenv("AB_RULES_FILE", str(tmp_path / "missing"))
+    with pytest.raises(ValueError, match="not a folder"):
+        adapter._hooks(SimpleNamespace(hooks=[]))
+
+
+def test_the_short_find_tools_result_is_set_in_this_adapters_env_and_not_in_the_process():
+    # in a child: env_extra is read when the module is imported
+    code = (
+        "import os, sys; sys.path.append(sys.argv[1]);"
+        "from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter as A, DATE_RULES_FILE;"
+        "from pathlib import Path; import policy_eval.harness.adapters.automationbench as m;"
+        "k = 'DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FIND_TOOLS_COMPACT';"
+        "print(A.env_extra.get(k), k in os.environ, (Path(m.__file__).parent / DATE_RULES_FILE).is_file())"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(BENCHMARKS)],
+        env={**os.environ, "AB_FIND_TOOLS_COMPACT": "1"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.split() == ["true", "False", "True"]
+
+
 def test_switches_from_the_shell_are_recorded_and_a_folder_holds_one_set_of_them(tmp_path):
     env = {
         "AB_AGENT_RULES": "1",
