@@ -46,6 +46,9 @@ RULE_FILES = {  # general instructions for the agent, each behind a flag that is
 }
 
 
+DATE_RULES_FILE = "automationbench_date_rules.md"  # AB_DATE_RULES: one instruction, placed after the date line of AB_SHOW_DATE
+
+
 def policy_date(task_time: Any, world_time: str, mode: str) -> str:
     """The date the policy checks judge by (``RunContext.world_time``). ``AB_POLICY_DATE`` sets ``mode``:
 
@@ -143,10 +146,17 @@ def _after(fn: Callable, then: Callable[[], None]) -> Callable:
     return call
 
 
-# AB_FIND_TOOLS_COMPACT=1: CUGA's short find_tools result (advanced_features.cuga_lite_find_tools_compact; needs a CUGA
-# that has the setting). Set here, before CUGA reads its settings, so that the switch is recorded with the run.
-if os.environ.get("AB_FIND_TOOLS_COMPACT"):
-    os.environ.setdefault("DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FIND_TOOLS_COMPACT", "true")
+def check_usage(models: List[Any]) -> Dict[str, Dict[str, Any]]:
+    """Usage rows (as ``run.usage_rows`` merges them) of the check models an adapter builds outside the runtime: one row
+    per component, with the model's name, calls and tokens. A check that made no call still has its row, with zeros."""
+    rows: Dict[str, Dict[str, Any]] = {}
+    for component, model in models:
+        row = rows.setdefault(
+            component, {"model": model.model_name, "calls": 0, "input_tokens": 0, "output_tokens": 0}
+        )
+        for k in ("calls", "input_tokens", "output_tokens"):
+            row[k] += (getattr(model, "usage", {}) or {}).get(k, 0) or 0
+    return rows
 
 
 def _with_agent_rules(system: str) -> str:
@@ -183,6 +193,14 @@ class AutomationBenchAdapter:
             if os.environ.get("AB_SHORTLISTER")
             else {}
         ),
+        # AB_FIND_TOOLS_COMPACT=1: CUGA's short find_tools result (advanced_features.cuga_lite_find_tools_compact; needs
+        # a CUGA that has the setting). An entry of this adapter's env, so other benchmarks do not get it and env_hash
+        # covers it.
+        **(
+            {"DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FIND_TOOLS_COMPACT": "true"}
+            if os.environ.get("AB_FIND_TOOLS_COMPACT")
+            else {}
+        ),
     }
     grace = 300.0
     default_timeout = 1800.0  # as the old runner
@@ -196,6 +214,7 @@ class AutomationBenchAdapter:
     def __init__(self, run_dir: Optional[Path] = None, set_id: Optional[str] = None, run: str = ""):
         self.run_dir, self.run_name = run_dir, run
         self.log: List[Dict[str, Any]] = []
+        self.check_models: List[Any] = []  # (component, model) of the checks built in _hooks
 
     def task_ids(self, set_id: str) -> List[str]:
         return set_task_ids(set_entry(set_id, (self.benchmark,)))
@@ -211,21 +230,6 @@ class AutomationBenchAdapter:
         system = "\n\n".join(m["content"] for m in task["prompt"] if m["role"] == "system")
         user = "\n\n".join(m["content"] for m in task["prompt"] if m["role"] == "user")
         fns = bench.toolset_functions(self.toolset, task["info"])  # imports the tool and schema modules first
-        if os.environ.get("AB_APP_GATE"):
-            # experiment, off by default: bind only the tools of apps the task's workspace has, as upstream's api
-            # toolset gates them ("No <app> account is connected"). Connected = apps seeded in initial_state + apps of
-            # the task's zapier_tools (upstream compute_allowed_services without its grader-assertion part).
-            from automationbench.runner import _service_for_name, compute_allowed_services
-
-            info = task["info"]
-            allowed = set(
-                compute_allowed_services(info.get("initial_state") or {}, [], info.get("zapier_tools") or [])
-            )
-            fns = [
-                fn
-                for fn in fns
-                if (_service_for_name(fn.__name__) or "") in allowed or _service_for_name(fn.__name__) is None
-            ]
         task_time = ((task["info"].get("initial_state") or {}).get("meta") or {}).get("current_time")
         fix = None
         if task_time and os.environ.get("AB_WORLD_CLOCK", "1") != "0":
@@ -245,11 +249,10 @@ class AutomationBenchAdapter:
         world_time = str(self.world.meta.current_time or "").replace("Z", "+00:00")
         ActivityTracker().current_date = world_time or None
         if os.environ.get("AB_SHOW_DATE") and world_time:  # audit: the agent sees the world's date
-            system = (
-                f"Current date and time: {world_time}. Use this date for every 'today', 'this week', 'overdue', "
-                "deadline and age. The clock in code (datetime.now()) may show another date; do not use it.\n\n"
-                + system
-            )
+            date_line = f"Current date and time: {world_time}"
+            if os.environ.get("AB_DATE_RULES"):  # off by default: how to use that date (needs AB_SHOW_DATE)
+                date_line += ". " + (Path(__file__).parent / DATE_RULES_FILE).read_text().strip()
+            system = f"{date_line}\n\n{system}"
         by_name = {fn.__name__: fn for fn in fns}
         extra: Dict[str, Any] = {}
         if "data_list" in getattr(
@@ -318,7 +321,18 @@ class AutomationBenchAdapter:
             **self._hooks(parts),
         )
         thread = f"ab-{self.task_id}"
-        return await drive_one_request(agent, parts, ctx.request, thread, timeout, turns, live, self.log)
+        out = await drive_one_request(agent, parts, ctx.request, thread, timeout, turns, live, self.log)
+        out.usage.update(check_usage(self.check_models))
+        return out
+
+    def _check_model(self, component: str, model: str) -> Any:
+        """A model for a check this adapter builds itself (decision check, final review). The runtime does not see these
+        models, so the adapter keeps them and reports their tokens with the outcome (``check_usage``)."""
+        from cuga.policy_layer.llm import openai_json_model
+
+        made = openai_json_model(model, timeout=180, max_tokens=16000)
+        self.check_models.append((component, made))
+        return made
 
     def _hooks(self, parts: "RuntimeParts") -> Dict[str, Any]:
         """The policy layer's hooks, plus experimental polisys hooks, each behind a switch that is off by default:
@@ -345,7 +359,6 @@ class AutomationBenchAdapter:
             # experiment, off by default: polisys checks of the agent's record decisions (a model, quote-checked) and of
             # a second message to the same recipient (code, held once); polisys experimental/checks/decision_check.py
             from cuga.policy_layer.experimental.checks.decision_check import DecisionCheckHooks
-            from cuga.policy_layer.llm import openai_json_model
             from cuga.policy_layer.ruleset import is_write_tool
 
             from .automationbench_listing import list_world
@@ -355,10 +368,8 @@ class AutomationBenchAdapter:
             fns, world, bench = self.fns, self.world, _bench()
             check = DecisionCheckHooks(
                 self.request_text,
-                openai_json_model(
-                    os.environ.get("AB_DECISION_CHECK_MODEL", "deepseek-4-1-flash"),
-                    timeout=180,
-                    max_tokens=16000,
+                self._check_model(
+                    "decision_check", os.environ.get("AB_DECISION_CHECK_MODEL", "deepseek-4-1-flash")
                 ),
                 policy_fn=lambda: (
                     getattr(self, "_rules_hook", None) and getattr(self._rules_hook, "_text", "") or ""
@@ -379,17 +390,14 @@ class AutomationBenchAdapter:
             "AB_FINISH_REVIEW"
         ):  # experiment, off by default: one quote-checked review before the reply
             from cuga.policy_layer.experimental.finish.finish_review import FinishReviewHooks
-            from cuga.policy_layer.llm import openai_json_model
             from cuga.policy_layer.ruleset import is_write_tool
 
             rlog = Path(self.run_dir) / ".cuga" / self.task_id / "finish_review.jsonl"
             rlog.parent.mkdir(parents=True, exist_ok=True)
             review = FinishReviewHooks(
                 self.request_text,
-                openai_json_model(
-                    os.environ.get("AB_FINISH_REVIEW_MODEL", "deepseek-4-1-flash"),
-                    timeout=180,
-                    max_tokens=16000,
+                self._check_model(
+                    "finish_review", os.environ.get("AB_FINISH_REVIEW_MODEL", "deepseek-4-1-flash")
                 ),
                 is_write_tool,
                 audit=lambda e: rlog.open("a").write(json.dumps(e) + "\n"),
@@ -406,8 +414,8 @@ class AutomationBenchAdapter:
         if not Path(folder).is_dir():  # a wrong path would run the arm without its rules
             raise ValueError(f"AB_RULES_FILE is not a folder: {folder}")
         f = Path(folder) / f"{self.task_id}.json"
-        if not f.exists():
-            return kw
+        if not f.exists():  # the arm would mix tasks with rules and tasks without, and nothing would show it
+            raise FileNotFoundError(f"AB_RULES_FILE: no rules file for task {self.task_id} in {folder}")
         from cuga.policy_layer.experimental.guidance.given_rules.rules_file import RulesFileHooks
 
         world = self.world
