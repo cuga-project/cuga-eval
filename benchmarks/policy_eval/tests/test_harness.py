@@ -513,6 +513,32 @@ def test_eog_tool_search_switches_set_the_cuga_settings_and_none_is_set_without_
     }
 
 
+def test_eog_review_options_are_read_in_a_fixed_order_and_an_unknown_name_stops_the_run():
+    from policy_eval.harness.adapters.itsm import _allowed_values, _review_options
+
+    assert _review_options({}) == []
+    assert _review_options({"EOG_FINISH_REVIEW_OPTS": " minimal_fix, show_data "}) == [
+        "show_data",
+        "minimal_fix",
+    ]
+    with pytest.raises(RuntimeError, match="unknown option"):
+        _review_options({"EOG_FINISH_REVIEW_OPTS": "show_data,show_all"})
+    specs = [
+        {
+            "name": "send_note",
+            "inputSchema": {
+                "properties": {
+                    "kind": {"enum": ["report", "alert"]},
+                    "text": {},
+                    "tone": {"description": "formal or casual"},
+                }
+            },
+        },
+        {"name": "read_note", "inputSchema": {"properties": {"id": {"type": "string"}}}},
+    ]
+    assert _allowed_values(specs) == {"send_note": {"kind": ["report", "alert"], "tone": "formal or casual"}}
+
+
 def test_switches_from_the_shell_are_recorded_and_a_folder_holds_one_set_of_them(tmp_path):
     env = {
         "AB_AGENT_RULES": "1",

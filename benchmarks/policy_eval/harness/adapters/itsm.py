@@ -57,7 +57,8 @@ def _finish_review_hook(ctx: "RunContext", run_dir: Path) -> Any:
     ``experimental/finish/finish_review.py``). A model compares the request with the calls the agent made and its reply,
     with the task's policy (the system prompt) as the reason a skip can be correct. An item counts only when it copies the
     request sentence that asks for it; only then the agent gets one more turn. The model is the agent's own, or
-    EOG_FINISH_REVIEW_MODEL. Each review is logged in ``finish_review.jsonl`` of the task's working folder."""
+    EOG_FINISH_REVIEW_MODEL. Each review is logged in ``finish_review.jsonl`` of the task's working folder.
+    EOG_FINISH_REVIEW_OPTS turns on options of the review (``_review_options``)."""
     try:
         from cuga.policy_layer.experimental.finish.finish_review import FinishReviewHooks
     except ImportError as e:
@@ -79,13 +80,59 @@ def _finish_review_hook(ctx: "RunContext", run_dir: Path) -> Any:
         with log.open("a") as f:
             f.write(json.dumps(event, default=str) + "\n")
 
-    return FinishReviewHooks(
-        ctx.request,
-        openai_json_model(model, timeout=180, max_tokens=16000),
-        is_write_tool,
-        audit=audit,
-        policy_fn=lambda: ctx.system_prompt or "",
-    )
+    options: Dict[str, Any] = {name: True for name in _review_options()}
+    if options.get("check_values"):
+        allowed = _allowed_values(ctx.tool_specs or [])
+        options["allowed_values"] = lambda tool: allowed.get(tool, {})
+    try:
+        return FinishReviewHooks(
+            ctx.request,
+            openai_json_model(model, timeout=180, max_tokens=16000),
+            is_write_tool,
+            audit=audit,
+            policy_fn=lambda: ctx.system_prompt or "",
+            **options,
+        )
+    except TypeError as e:
+        raise RuntimeError(
+            "EOG_FINISH_REVIEW_OPTS needs a snapshot whose polisys final review has these options: " + str(e)
+        ) from e
+
+
+REVIEW_OPTIONS = ("show_data", "bind_quote", "minimal_fix", "check_values", "offered_steps")
+
+
+def _review_options(env: Optional[Dict[str, str]] = None) -> List[str]:
+    """EOG_FINISH_REVIEW_OPTS (experiment, off by default): a comma-separated list of options of the final review, each
+    one a flag of polisys ``FinishReviewHooks``. ``show_data``: the reviewer sees write results and read results.
+    ``bind_quote``: an item names the words of its request sentence. ``minimal_fix``: the follow-up asks for the smallest
+    change. ``check_values``: a write whose value differs from the one the request states is an item; the reviewer
+    gets the values each tool accepts. ``offered_steps``: a step the final reply leaves undone is an item. Without the
+    variable the review runs as before. A name that is not an option stops the run."""
+    env = os.environ if env is None else env
+    names = [n.strip() for n in (env.get("EOG_FINISH_REVIEW_OPTS") or "").split(",") if n.strip()]
+    unknown = [n for n in names if n not in REVIEW_OPTIONS]
+    if unknown:
+        raise RuntimeError(
+            f"EOG_FINISH_REVIEW_OPTS: unknown option {unknown}; the options are {list(REVIEW_OPTIONS)}"
+        )
+    return [n for n in REVIEW_OPTIONS if n in names]
+
+
+def _allowed_values(tool_specs: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Per tool and argument: the values the schema lists (``enum``), else the argument's description as a text."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for spec in tool_specs:
+        props = ((spec.get("inputSchema") or {}).get("properties") or {}) if isinstance(spec, dict) else {}
+        args: Dict[str, Any] = {}
+        for a, p in props.items():
+            if isinstance(p, dict) and p.get("enum"):
+                args[a] = list(p["enum"])
+            elif isinstance(p, dict) and p.get("description"):
+                args[a] = str(p["description"])
+        if args and spec.get("name"):
+            out[spec["name"]] = args
+    return out
 
 
 class ItsmAdapter:
