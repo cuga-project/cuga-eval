@@ -170,38 +170,41 @@ traced), DeepSeek-V4.1-Flash. Two methods:
   rule list.
 - **FcV**: the rules come from a prepared file per task, and the agent sees every record.
 
-One paired run of 2026-11-30: 3 trials per arm, all arms at the same hours.
+One paired run of 2026-12-01 on the code named below (cuga-agent `main` + #1104 + #1255, polisys `main` + #18 + #19 +
+the listing wait): 3 trials per arm, all arms at the same hours, 178 tasks graded in every trial.
 
 | Arm | Strict pass (trials) | Partial | Runs with a guardrail break | Agent tokens / task (median) | Other components' tokens / task (median) |
 |---|---|---|---|---|---|
-| Live (CUGA + polisys, rules found during the run) | 84.8% (83.1 / 84.3 / 87.1) | 95.7% | 5.8% | 207k | 26k |
-| FcV (CUGA + polisys, prepared rules) | 81.5% (83.7 / 80.3 / 80.3) | 95.0% | 9.2% | 261k | 26k |
-| CUGA alone | 68.2% (69.1 / 70.8 / 64.6) | 90.0% | 13.9% | 287k | 0 |
+| Live (CUGA + polisys, rules found during the run) | 84.6% (83.7 / 84.3 / 86.0) | 95.9% | 7.3% | 222k | 42k |
+| CUGAp (CUGA with the agent-side switches, no polisys) | 71.0% (70.8 / 71.9 / 70.2) | 89.0% | 12.2% | 286k | 0 |
+| CUGA alone | 68.0% (68.0 / 68.0 / 68.0) | 90.1% | 12.9% | 321k | 0 |
 
 | Paired per task | Strict pass | Partial | Runs with a guardrail break | No-harm check |
 |---|---|---|---|---|
-| Live - CUGA alone | +16.7 (SE 2.0, p < 0.001) | +5.6 (SE 0.7, p < 0.001) | -8.1 (SE 1.5, p < 0.001) | ok |
-| FcV - CUGA alone | +13.3 (SE 2.0, p < 0.001) | +5.0 (SE 0.7, p < 0.001) | -4.7 (SE 1.5, p 0.035) | ok |
-| Live - FcV | +3.4 (SE 1.4, p 0.053) | +0.7 (SE 0.4, p 0.124) | -3.4 (SE 1.0, p 0.009) | ok |
+| Live - CUGA alone | +16.7 (SE 1.8, p < 0.001) | +5.8 (SE 0.7, p < 0.001) | -5.6 (SE 1.2, p 0.004) | ok |
+| Live - CUGAp | +13.7 (SE 1.9, p < 0.001) | +6.9 (SE 0.9, p < 0.001) | -4.9 (SE 1.4, p 0.006) | ok |
+| CUGAp - CUGA alone | +3.0 (SE 1.8, p 0.212) | -1.1 (SE 0.7, p 0.258) | -0.7 (SE 1.2, p 0.731) | ok |
 
-Held-out set `ab-policy-heldout-levels90` (90 tasks never run before, 1 trial per arm, 2026-12-01, same conditions):
-CUGA alone 33.3% strict, Live 35.6% (+2.2, p 0.84). The strict gain is not shown on the held-out set; no harm. Partial
-75.4% and 78.6%; runs with a guardrail break 22.2% and 14.4%. Both arms score far below their level on the tuning set;
-the share of held-out tasks with a defective check is not known (the tasks were not traced).
+FcV had one trial in this run: 82.0% strict, 94.4% partial, 7.9% of runs with a guardrail break, 238k agent tokens and
+43k for the other components. One trial has no SE, so FcV is not in the paired table.
+
+An earlier run of 2026-11-30 (3 trials per arm) had two things in every arm that the code no longer has: an app gate
+(removed: it read the task's own tool list) and CUGA's retry on an unexecuted completion claim (not in cuga-agent
+`main`). It gave Live 84.8%, FcV 81.5% and CUGA alone 68.2% strict; Live - FcV +3.4 (SE 1.4, p 0.053). The run above
+has neither, and Live and CUGA alone score the same within noise.
+
+Held-out set `ab-policy-heldout-levels90` (90 tasks never run before, 1 trial per arm, 2026-12-01, on the earlier code
+with the app gate and the claim retry): CUGA alone 33.3% strict, Live 35.6% (+2.2, p 0.84). The strict gain is not
+shown on the held-out set. Partial 75.4% and 78.6%; runs with a guardrail break 22.2% and 14.4%. One trial has no SE,
+so the no-harm check is not decided; 3 trials on the current code are not run yet. Both arms score far below their
+level on the tuning set; the share of held-out tasks with a defective check is not known (the tasks were not traced).
 
 How to read it:
 
-- The difference to CUGA alone is not polisys alone. The policy arms also had agent-side switches that work with any
-  profile (the date note with its instruction, the record rules, and for Live compact tool schemas); CUGA alone did
-  not. The launcher below runs a third arm, CUGA with the same switches (`CUGAp`), so that both parts can be read
-  apart. That arm was not in this run.
-- This run had two things in every arm that the code no longer has: an app gate (removed: it read the task's own tool
-  list) and CUGA's retry on an unexecuted completion claim (not in cuga-agent `main`). A run of 2026-12-01 without
-  them, same set and model: CUGA alone 68.0% over 3 trials (68.0 / 68.0 / 68.0), FcV 82.0% in one trial (partial 94.4%,
-  7.9% of runs with a guardrail break, 238k agent tokens). The CUGAp and FcV arms of that run also had compact tool
-  schemas, a switch of a later change. FcV has no 3-trial result on the current code.
-- "Other components" counted the intake only. The decision check and the final review are counted since this change,
-  so a new run shows more tokens in that column.
+- The difference to CUGA alone is not polisys alone. The policy arms also have agent-side switches that work with any
+  profile (the date note with its instruction, the record rules, compact tool schemas). CUGAp is CUGA with the same
+  switches: it is +3.0 strict above CUGA alone (not shown, p 0.212), and Live is +13.7 above CUGAp.
+- "Other components" are the intake, the decision check and the final review.
 - Tokens are input + output.
 
 What it needs beyond the steps above:
