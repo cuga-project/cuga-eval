@@ -230,21 +230,6 @@ class AutomationBenchAdapter:
         system = "\n\n".join(m["content"] for m in task["prompt"] if m["role"] == "system")
         user = "\n\n".join(m["content"] for m in task["prompt"] if m["role"] == "user")
         fns = bench.toolset_functions(self.toolset, task["info"])  # imports the tool and schema modules first
-        if os.environ.get("AB_APP_GATE"):
-            # experiment, off by default: bind only the tools of apps the task's workspace has, as upstream's api
-            # toolset gates them ("No <app> account is connected"). Connected = apps seeded in initial_state + apps of
-            # the task's zapier_tools (upstream compute_allowed_services without its grader-assertion part).
-            from automationbench.runner import _service_for_name, compute_allowed_services
-
-            info = task["info"]
-            allowed = set(
-                compute_allowed_services(info.get("initial_state") or {}, [], info.get("zapier_tools") or [])
-            )
-            fns = [
-                fn
-                for fn in fns
-                if (_service_for_name(fn.__name__) or "") in allowed or _service_for_name(fn.__name__) is None
-            ]
         task_time = ((task["info"].get("initial_state") or {}).get("meta") or {}).get("current_time")
         fix = None
         if task_time and os.environ.get("AB_WORLD_CLOCK", "1") != "0":
