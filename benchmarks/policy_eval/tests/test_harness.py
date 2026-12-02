@@ -543,11 +543,71 @@ def test_the_checks_read_the_rules_file_text_or_with_the_switch_the_rules_the_in
     assert adapter._policy_text(intake) == ""  # off by default
     monkeypatch.setenv("AB_POLICY_TEXT_INTAKE", "1")
     assert adapter._policy_text(intake).endswith("1. [a] b")
-    assert adapter._policy_text(None) == ""  # a profile without the intake
+    # no rule found yet is not an error
+    assert adapter._policy_text(SimpleNamespace(found_policy_text=lambda: "")) == ""
+    assert adapter.policy_text_errors == []
     adapter._rules_hook = SimpleNamespace(
         _text="given rules"
     )  # a rules file wins: its text is what the agent saw
     assert adapter._policy_text(intake) == "given rules"
+
+
+def _no_check_switches(monkeypatch):
+    for switch in (
+        "AB_SHOW_RECORDS",
+        "AB_DECISION_CHECK",
+        "AB_ONE_MESSAGE",
+        "AB_FINISH_REVIEW",
+        "AB_RULES_FILE",
+    ):
+        monkeypatch.delenv(switch, raising=False)
+
+
+def test_with_the_intake_switch_a_profile_without_the_intake_stops_at_setup(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    _no_check_switches(monkeypatch)
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+    monkeypatch.setenv("AB_POLICY_TEXT_INTAKE", "1")
+    with pytest.raises(ValueError, match="has no intake"):
+        adapter._hooks(SimpleNamespace(hooks=[], components={}))
+    with pytest.raises(ValueError, match="no found_policy_text"):  # a polisys without found_policy_text
+        adapter._hooks(SimpleNamespace(hooks=[], components={"intake": SimpleNamespace()}))
+    intake = SimpleNamespace(found_policy_text=lambda: "")
+    assert adapter._hooks(SimpleNamespace(hooks=[], components={"intake": intake})) == {}
+
+
+def test_without_the_intake_switch_nothing_changes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    _no_check_switches(monkeypatch)
+    monkeypatch.delenv("AB_POLICY_TEXT_INTAKE", raising=False)
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+    assert adapter._hooks(SimpleNamespace(hooks=[], components={})) == {}
+    assert adapter._hooks(SimpleNamespace(hooks=[], components={"intake": SimpleNamespace()})) == {}
+    assert adapter._policy_text(None) == ""
+    assert adapter._policy_text(SimpleNamespace(found_policy_text=lambda: 1 / 0)) == ""  # not called
+
+
+def test_an_error_of_found_policy_text_is_raised_and_kept_for_the_result(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    monkeypatch.setenv("AB_POLICY_TEXT_INTAKE", "1")
+    monkeypatch.delenv("AB_RULES_FILE", raising=False)
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+
+    def broken() -> str:
+        raise RuntimeError("intake-marker-7f3")
+
+    with pytest.raises(RuntimeError, match="intake-marker-7f3"):
+        adapter._policy_text(SimpleNamespace(found_policy_text=broken))
+    assert adapter.policy_text_errors == ["RuntimeError: intake-marker-7f3"]
 
 
 def test_a_compact_tool_schema_drops_null_options_and_the_tool_gets_the_same_arguments():

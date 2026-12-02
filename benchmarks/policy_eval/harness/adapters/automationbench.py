@@ -290,6 +290,7 @@ class AutomationBenchAdapter:
         self.run_dir, self.run_name = run_dir, run
         self.log: List[Dict[str, Any]] = []
         self.check_models: List[Any] = []  # (component, model) of the checks built in _hooks
+        self.policy_text_errors: List[str] = []  # found_policy_text calls that raised
 
     def task_ids(self, set_id: str) -> List[str]:
         return set_task_ids(set_entry(set_id, (self.benchmark,)))
@@ -403,6 +404,8 @@ class AutomationBenchAdapter:
         thread = f"ab-{self.task_id}"
         out = await drive_one_request(agent, parts, ctx.request, thread, timeout, turns, live, self.log)
         out.usage.update(check_usage(self.check_models))
+        if self.policy_text_errors:  # a check that ran without the found rules: the result says so
+            out.extra["policy_text_errors"] = self.policy_text_errors
         return out
 
     def _check_model(self, component: str, model: str) -> Any:
@@ -416,16 +419,20 @@ class AutomationBenchAdapter:
 
     def _policy_text(self, intake: Any) -> str:
         """The policy text the checks read: the given rules file's shown text; with AB_POLICY_TEXT_INTAKE=1 and no rules
-        file (experiment, off by default), the rules the live intake found so far."""
+        file (experiment, off by default), the rules the live intake found so far ("" while it has found none). ``_hooks``
+        stops the run at setup when the intake or its ``found_policy_text`` is missing. An exception of
+        ``found_policy_text`` is not swallowed: it goes to the check that asked, and the result keeps it
+        (``policy_text_errors``)."""
         hook = getattr(self, "_rules_hook", None)
         if hook is not None:
             return getattr(hook, "_text", "") or ""
-        if os.environ.get("AB_POLICY_TEXT_INTAKE") and hasattr(intake, "found_policy_text"):
-            try:
-                return intake.found_policy_text()
-            except Exception:  # noqa: BLE001 - a check without policy text still runs
-                return ""
-        return ""
+        if not os.environ.get("AB_POLICY_TEXT_INTAKE"):
+            return ""
+        try:
+            return intake.found_policy_text() or ""
+        except Exception as exc:
+            self.policy_text_errors.append(f"{type(exc).__name__}: {exc}"[:500])
+            raise
 
     def _hooks(self, parts: "RuntimeParts") -> Dict[str, Any]:
         """The policy layer's hooks, plus experimental polisys hooks, each behind a switch that is off by default:
@@ -435,9 +442,19 @@ class AutomationBenchAdapter:
         place of the records themselves. AB_POLICY_TEXT_INTAKE=1: with no rules file, the checks read the rules the
         live intake found."""
         kw = hooks_kwarg(parts)
-        policy_text = functools.partial(
-            self._policy_text, (getattr(parts, "components", None) or {}).get("intake")
-        )
+        intake = (getattr(parts, "components", None) or {}).get("intake")
+        if (
+            os.environ.get("AB_POLICY_TEXT_INTAKE")
+            and not os.environ.get("AB_RULES_FILE")
+            and not callable(getattr(intake, "found_policy_text", None))
+        ):  # the checks would run with no policy text, and the run would still look like one with the found rules
+            missing = (
+                "the profile has no intake (sources.data)"
+                if intake is None
+                else f"the intake ({type(intake).__name__}) has no found_policy_text (a polisys without it)"
+            )
+            raise ValueError(f"AB_POLICY_TEXT_INTAKE=1 needs the live intake's found_policy_text: {missing}")
+        policy_text = functools.partial(self._policy_text, intake)
         if os.environ.get(
             "AB_SHOW_RECORDS"
         ):  # experiment, off by default: the records read at the start, at every call
