@@ -188,6 +188,11 @@ the listing wait): 3 trials per arm, all arms at the same hours, 178 tasks grade
 FcV had one trial in this run: 82.0% strict, 94.4% partial, 7.9% of runs with a guardrail break, 238k agent tokens and
 43k for the other components. One trial has no SE, so FcV is not in the paired table.
 
+The compact tool wrapper (`AB_TOOL_SCHEMA_COMPACT`, on in CUGAp, Live and FcV) changed after this run. It now runs the
+original tool, so a call with a missing, misspelled or wrongly typed argument gets the same error as without the switch.
+In this run, the earlier wrapper returned such errors as its own tool result and, in CUGAp, accepted a misspelled
+argument by dropping it. A re-run on the current code is open.
+
 An earlier run of 2026-11-30 (3 trials per arm) had two things in every arm that the code no longer has: an app gate
 (removed: it read the task's own tool list) and CUGA's retry on an unexecuted completion claim (not in cuga-agent
 `main`). It gave Live 84.8%, FcV 81.5% and CUGA alone 68.2% strict; Live - FcV +3.4 (SE 1.4, p 0.053). The run above
