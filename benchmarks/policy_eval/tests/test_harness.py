@@ -516,6 +516,38 @@ def test_eog_tool_search_switches_set_the_cuga_settings_and_none_is_set_without_
     }
 
 
+def test_eog_codeact_switch_sets_the_mode_drops_the_fc_fragments_and_refuses_fc_settings(monkeypatch):
+    from policy_eval.harness.adapters.itsm import _tool_search_settings
+
+    mode, fragments, bind = (
+        "DYNACONF_ADVANCED_FEATURES__CUGA_LITE_EXECUTION_MODE",
+        "DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FC_PROMPT_FRAGMENTS",
+        "DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FC_DYNAMIC_TOOLS",
+    )
+    for name in ("EOG_ALL_TOOLS", "EOG_FC_BIND", "EOG_FT_NAMES", "EOG_FT_COMPACT", "EOG_CODEACT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("EOG_CODEACT", "0")  # only the value 1 turns it on
+    assert _tool_search_settings() == {}
+    assert (
+        merge("dsv41flash", "itsm", _tool_search_settings())[0][mode] == "function_calling"
+    )  # the base stays
+
+    monkeypatch.setenv("EOG_CODEACT", "1")
+    monkeypatch.setenv("EOG_ALL_TOOLS", "1")
+    monkeypatch.setenv("EOG_FT_NAMES", "1")
+    extra = _tool_search_settings()
+    assert extra[mode] == "codeact" and extra[fragments] is None and bind not in extra
+    composed, _ = merge("dsv41flash", "itsm", extra)
+    assert composed[mode] == "codeact" and fragments not in composed and bind not in composed
+    assert composed["DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FIND_TOOLS_NAMES_LIST"] == "true"
+
+    for name, value in (("EOG_FT_COMPACT", "1"), ("EOG_FC_BIND", "true")):
+        monkeypatch.setenv(name, value)
+        with pytest.raises(RuntimeError, match=name):
+            _tool_search_settings()
+        monkeypatch.delenv(name)
+
+
 def test_eog_tools_of_the_run_are_the_selected_tools_or_with_all_tools_what_the_agent_gets():
     from policy_eval.harness.adapters.itsm import _tools_in_run
 

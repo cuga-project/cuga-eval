@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-from ...envs.compose_env import FC_DYNAMIC
+from ...envs.compose_env import FC_DYNAMIC, NO_FC
 from ..result import Score, itsm_score
 from .base import (
     BENCHMARKS,
@@ -40,10 +40,24 @@ def _tool_search_settings() -> Dict[str, Any]:
     description and the parameter names); it needs a cuga that has ``cuga_lite_find_tools_compact``, and is meant for a
     binding that gives the found tools their full schema (EOG_ALL_TOOLS=1). A switch is on only with the value 1.
     EOG_VERIFIER_REVISIONS=1 grades with the corrected checks of tasks/verifier_revisions.json (eog_env.load_task);
-    without it the grading is the published one."""
+    without it the grading is the published one.
+
+    EOG_CODEACT=1 (experiment, off by default) runs the agent in CodeAct: the model writes Python that calls the tools,
+    in place of native tool calls. The function-calling prompt fragments of base.env go with the mode. EOG_FC_BIND and
+    EOG_FT_COMPACT belong to function calling and stop the run when set with it: in CodeAct no tool is bound, so a
+    short find_tools result would leave the model without the parameter types."""
     env = os.environ
     out: Dict[str, Any] = {}
-    if env.get("EOG_ALL_TOOLS") == "1":
+    codeact = env.get("EOG_CODEACT") == "1"
+    if codeact:
+        clash = [n for n in ("EOG_FC_BIND", "EOG_FT_COMPACT") if env.get(n) not in (None, "", "0")]
+        if clash:
+            raise RuntimeError(
+                f"EOG_CODEACT=1 cannot be combined with {clash}: they are function-calling settings"
+            )
+        out.update(NO_FC)
+        out[_P + "CUGA_LITE_EXECUTION_MODE"] = "codeact"  # stated, not left to the agent's default
+    elif env.get("EOG_ALL_TOOLS") == "1":
         out.update(FC_DYNAMIC)
     if env.get("EOG_FC_BIND"):
         out[_P + "CUGA_LITE_FC_DYNAMIC_TOOLS"] = env["EOG_FC_BIND"]
