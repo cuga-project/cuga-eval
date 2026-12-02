@@ -502,6 +502,9 @@ def test_eog_tool_search_switches_set_the_cuga_settings_and_none_is_set_without_
     for name in ("EOG_ALL_TOOLS", "EOG_FC_BIND", "EOG_FT_NAMES", "EOG_FT_COMPACT"):
         monkeypatch.delenv(name, raising=False)
     assert _tool_search_settings() == {}
+    monkeypatch.setenv("EOG_FT_COMPACT", "0")  # only the value 1 turns a switch on
+    monkeypatch.setenv("EOG_FT_NAMES", "0")
+    assert _tool_search_settings() == {}
     monkeypatch.setenv("EOG_FT_COMPACT", "1")
     assert _tool_search_settings() == {"DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FIND_TOOLS_COMPACT": "true"}
     monkeypatch.setenv("EOG_FT_NAMES", "1")

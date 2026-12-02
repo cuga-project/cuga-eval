@@ -62,12 +62,22 @@ def test_revised_count_checks_expect_numbers():
                 assert isinstance(config["expected_value"], int), task_id
 
 
-def test_load_task_applies_a_revision():
+def test_load_task_applies_a_revision_only_with_the_switch(monkeypatch):
     eog_env = _eog_env()
+    oracle = _oracle()
     task_id, revision = next(iter(_revisions().items()))
+    monkeypatch.delenv("EOG_VERIFIER_REVISIONS", raising=False)
+    task = eog_env.load_task(task_id)  # no switch: the published grading
+    assert task["verifiers"] == _j(oracle[task_id]["verifiers"]) != revision["verifiers"]
+    assert "_revised" not in task
+    monkeypatch.setenv("EOG_VERIFIER_REVISIONS", "0")  # only the value 1 turns it on
+    assert "_revised" not in eog_env.load_task(task_id)
+    monkeypatch.setenv("EOG_VERIFIER_REVISIONS", "1")
     task = eog_env.load_task(task_id)
     assert task["verifiers"] == revision["verifiers"]
     assert task["_revised"] is True
+    monkeypatch.delenv("EOG_VERIFIER_REVISIONS")
+    assert eog_env.load_task(task_id, revised=True)["verifiers"] == revision["verifiers"]
 
 
 def test_load_task_leaves_other_tasks_as_published():
@@ -75,7 +85,7 @@ def test_load_task_leaves_other_tasks_as_published():
     revisions = _revisions()
     oracle = _oracle()
     task_id = next(t for t in oracle if t not in revisions)
-    assert eog_env.load_task(task_id)["verifiers"] == _j(oracle[task_id]["verifiers"])
+    assert eog_env.load_task(task_id, revised=True)["verifiers"] == _j(oracle[task_id]["verifiers"])
 
 
 def test_missing_revisions_file_means_no_revisions(tmp_path):

@@ -61,7 +61,7 @@ Sets: `csm-pc`, `itsm-pc`, `hr-pc`, `csm-control`, `itsm-control`, `hr-control`,
 |---|---|
 | `tasks/policy_conformance_sets.json` | The lists (source of truth): per domain `selected`, `refusal`, `smoke`, `control`, per-task details with `baseline_run`, and `excluded` / `control_excluded` with reasons. `_about` explains the fields and each run review. |
 | `csm_public_split_tasks.csv`, `itsm_public_split_tasks.csv`, `hr_public_split_tasks.csv` | One row per task of the public split, for reading. A snapshot of 24 November built from the sets file and the review; the repair assessment exists only here. |
-| `tasks/verifier_revisions.json` | Corrected checks applied by the loader: 7 numeric corrections and one upstream correction. |
+| `tasks/verifier_revisions.json` | Corrected checks applied by the loader when `EOG_VERIFIER_REVISIONS=1` (off by default): 7 numeric corrections and one upstream correction. |
 | `review/` | The dossier script and the reviewer brief. |
 
 Columns of the CSV files:
@@ -158,7 +158,7 @@ Another 63 tasks (19 of them in Calendar) have guards or conditions that come fr
 | `select_pilot.py`, `tasks/pilot.json` | The 5-task ITSM pilot, drawn before any run. |
 | `build_rules.py`, `rules/` | Builds rule sets from ITSM policy text for the policy layer. Reads policy text and tool schemas only. |
 | `tasks/<domain>_oracle.json` | Task copies for CSM, HR and ITSM, with `_policy_hash` added. |
-| `tasks/verifier_revisions.json` | Corrected verifier lists for tasks with a grader defect (8 tasks). `eog_env.load_task` puts them in place of the task's own; the oracle files stay as published. |
+| `tasks/verifier_revisions.json` | Corrected verifier lists for tasks with a grader defect (8 tasks). With `EOG_VERIFIER_REVISIONS=1`, `eog_env.load_task` puts them in place of the task's own; without the switch the grading is the published one. The oracle files stay as published. |
 | `tasks/<domain>_tools.json` | Full tool schemas of each server: CSM 89, HR 89, ITSM 93. |
 | `tasks/*_sets.json` | Task sets drawn for earlier experiments. |
 | `tasks/policy_conformance_sets.json` | The policy and control lists, with exclusions and reasons (section 0). |

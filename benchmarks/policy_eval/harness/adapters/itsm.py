@@ -38,16 +38,18 @@ def _tool_search_settings() -> Dict[str, Any]:
     searched). EOG_FT_NAMES=1 makes a find_tools result end with the names of the app's other tools; it needs a cuga that
     has ``cuga_lite_find_tools_names_list``. EOG_FT_COMPACT=1 makes a find_tools result short (per tool its name, a cut
     description and the parameter names); it needs a cuga that has ``cuga_lite_find_tools_compact``, and is meant for a
-    binding that gives the found tools their full schema (EOG_ALL_TOOLS=1)."""
+    binding that gives the found tools their full schema (EOG_ALL_TOOLS=1). A switch is on only with the value 1.
+    EOG_VERIFIER_REVISIONS=1 grades with the corrected checks of tasks/verifier_revisions.json (eog_env.load_task);
+    without it the grading is the published one."""
     env = os.environ
     out: Dict[str, Any] = {}
     if env.get("EOG_ALL_TOOLS") == "1":
         out.update(FC_DYNAMIC)
     if env.get("EOG_FC_BIND"):
         out[_P + "CUGA_LITE_FC_DYNAMIC_TOOLS"] = env["EOG_FC_BIND"]
-    if env.get("EOG_FT_NAMES"):
+    if env.get("EOG_FT_NAMES") == "1":
         out[_P + "CUGA_LITE_FIND_TOOLS_NAMES_LIST"] = "true"
-    if env.get("EOG_FT_COMPACT"):
+    if env.get("EOG_FT_COMPACT") == "1":
         out[_P + "CUGA_LITE_FIND_TOOLS_COMPACT"] = "true"
     return out
 
@@ -230,7 +232,7 @@ class ItsmAdapter:
     def _hooks(self, parts: "RuntimeParts", ctx: "RunContext") -> Dict[str, Any]:
         """The policy layer's hooks, plus the final review when EOG_FINISH_REVIEW is set (``_finish_review_hook``)."""
         kw = hooks_kwarg(parts)
-        if os.environ.get("EOG_FINISH_REVIEW"):
+        if os.environ.get("EOG_FINISH_REVIEW") == "1":
             kw = {
                 "hooks": list(kw.get("hooks") or [])
                 + [_finish_review_hook(ctx, Path(getattr(ctx, "out_dir", None) or self.run_dir))]
