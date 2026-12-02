@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, Dict, List
 
 import pytest
 
@@ -635,9 +636,67 @@ def test_a_compact_tool_schema_drops_null_options_and_the_tool_gets_the_same_arg
     assert schema["properties"]["note"] == {"type": "string"} and schema["required"] == ["to"]
     assert schema["properties"]["count"]["default"] == 1  # a real default stays
     assert tool.invoke({"to": "x", "count": "2"}) == "sent" and got == {"to": "x", "note": None, "count": 2}
-    assert "ValidationError" in tool.invoke(
-        {"to": "x", "count": "many"}
-    )  # the tool's own parsing still decides
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):  # the tool's own parsing still decides, and raises as it does
+        tool.invoke({"to": "x", "count": "many"})
+
+
+def _outcome(call: Any) -> Any:
+    try:
+        return "returned", call()
+    except Exception as exc:  # noqa: BLE001 - the error the agent would see
+        return "raised", f"{type(exc).__name__}: {exc}"
+
+
+@pytest.mark.parametrize(
+    "args, kwargs",
+    [
+        (("a@example.com", "hello"), {}),  # positional, as CodeAct code may call a tool
+        ((), {"subject": "hello"}),  # a required argument missing
+        ((), {"to": "a@example.com", "copies": "many"}),  # a wrong type
+        ((), {"to": "a@example.com", "subjct": "hello"}),  # a misspelled argument
+        ((), {"to": "a@example.com", "subject": "hello"}),
+    ],
+    ids=["positional", "missing", "wrong_type", "misspelled", "valid"],
+)
+def test_a_compact_tool_runs_and_logs_as_the_original_tool(args, kwargs):
+    """AB_TOOL_SCHEMA_COMPACT changes only the schema the model reads. CUGA calls a bound tool in two ways: with no hooks it
+    calls the tool's own function (``coroutine or func``); behind its hook wrapper it calls ``tool.ainvoke(arguments)``.
+    Each way, the compact tool must return or raise what the original does, and leave the same tool log."""
+    pytest.importorskip("langchain_core")
+    import asyncio
+    import inspect
+
+    from policy_eval.harness.adapters.automationbench import _bench, compact_tool
+
+    def send_note(to: str, subject: str = "", copies: int = 1, world: Any = None) -> str:
+        """Send a note.
+
+        Args:
+            to: the recipient
+            subject: the subject line
+            copies: how many copies
+        """
+        return json.dumps({"to": to, "subject": subject, "copies": copies})
+
+    def direct(tool: Any) -> Any:
+        out = (tool.coroutine or tool.func)(*args, **kwargs)
+        return asyncio.run(out) if inspect.isawaitable(out) else out
+
+    def hooked(tool: Any) -> Any:
+        return asyncio.run(tool.ainvoke(dict(kwargs)))
+
+    def outcomes(make: Any) -> Any:
+        got = []
+        for way in [direct] if args else [direct, hooked]:  # ainvoke takes a dict of keywords
+            log: List[Dict[str, Any]] = []
+            tool = make(_bench().make_tool(send_note, object(), log))
+            outcome = _outcome(lambda: way(tool))
+            got.append((outcome, [{k: v for k, v in e.items() if k != "ms"} for e in log]))
+        return got
+
+    assert outcomes(compact_tool) == outcomes(lambda t: t)
 
 
 def test_the_short_find_tools_result_is_set_in_this_adapters_env_and_not_in_the_process():

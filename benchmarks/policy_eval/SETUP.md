@@ -230,7 +230,7 @@ The switches (each off by default):
 | `AB_POLICY_TOOLS_NO_APP=1` | The policy layer's own tool is bound from the first model call | all |
 | `AB_SHOW_DATE=1`, `AB_DATE_RULES=1` | The task's date, and an instruction to use it for "today" | CUGAp, Live, FcV |
 | `AB_RECORD_RULES2=1` | 7 general record rules in the agent's instructions | CUGAp, Live, FcV |
-| `AB_TOOL_SCHEMA_COMPACT=1` | Tool schemas without `anyOf [T, null]` and `default: null` (fewer tokens per model call) | CUGAp, Live, FcV |
+| `AB_TOOL_SCHEMA_COMPACT=1` | Tool schemas without `anyOf [T, null]` and `default: null` (fewer tokens per model call). It changes only the schema the model reads: calls, errors and the tool log are as without it (function-calling mode, as in the arms) | CUGAp, Live, FcV; not CUGA alone |
 | profile `experiments/ab-levels-b1-wait` | The listing, with the first model call waiting up to 120 s for its rules | Live |
 | `AB_POLICY_TEXT_INTAKE=1` | The checks read the rules the listing found (no rules file) | Live |
 | `AB_SHOW_RECORDS=pick`, `AB_SHOW_RECORDS_CHARS=0` | An index of the records (one line each) at every model call, no record in full | Live |

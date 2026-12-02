@@ -186,15 +186,41 @@ class CompactSchema(dict):
         return self.pydantic_model.model_validate(obj)
 
 
+@functools.lru_cache(maxsize=None)
+def _compact_tool_class() -> type:
+    from langchain_core.tools import StructuredTool
+
+    class CompactTool(StructuredTool):
+        """A tool whose ``args_schema`` is a ``CompactSchema`` and that runs as ``original``: its ``func`` is the
+        original's, and LangChain's run path (``invoke``, ``ainvoke``, ``run``) goes to the original's ``run``, which
+        parses the arguments with the original's pydantic model."""
+
+        original: Any = None
+
+        def run(self, *args: Any, **kwargs: Any) -> Any:
+            return self.original.run(*args, **kwargs)
+
+        async def arun(self, *args: Any, **kwargs: Any) -> Any:
+            return await self.original.arun(*args, **kwargs)
+
+    return CompactTool
+
+
 def compact_tool(tool: Any) -> Any:
-    """The same tool with a compact schema sent to the model (AB_TOOL_SCHEMA_COMPACT, off by default). The arguments still
-    go through the tool's own LangChain parsing (its pydantic model), so the function gets exactly what it got before."""
+    """The same tool with a compact schema sent to the model (AB_TOOL_SCHEMA_COMPACT, off by default). Only that schema
+    changes. CUGA calls a bound tool in two ways: without hooks it calls the tool's function itself, which is the original's
+    function here (positional arguments, errors and the tool log as without the switch); behind its hook wrapper it calls
+    ``tool.ainvoke``, which runs the original tool (its pydantic parsing and its errors).
+
+    One case differs: in CodeAct mode with hooks, CUGA's hook wrapper maps positional arguments by the fields of a pydantic
+    ``args_schema`` only, so a positional call of a compact tool fails there. In function-calling mode, which the arms use,
+    every call passes keywords."""
     from langchain_core.tools import StructuredTool
     from langchain_core.utils.function_calling import convert_to_openai_tool
-    from pydantic import BaseModel, ValidationError
+    from pydantic import BaseModel
 
     model = getattr(tool, "args_schema", None)
-    if (
+    if (  # sync tools with a pydantic schema, as since the switch was added; others stay as they are
         not isinstance(tool, StructuredTool)
         or not (isinstance(model, type) and issubclass(model, BaseModel))
         or tool.func is None
@@ -202,22 +228,15 @@ def compact_tool(tool: Any) -> Any:
     ):
         return tool
     schema = _compact_json(convert_to_openai_tool(tool)["function"]["parameters"])
-    func = tool.func
-
-    def call(**kwargs: Any) -> Any:
-        try:
-            parsed = tool._parse_input(kwargs, None)
-        except ValidationError as exc:
-            return json.dumps({"error": f"ValidationError: {exc}"[:1500]})
-        return func(**parsed)
-
-    call.__name__ = getattr(func, "__name__", tool.name)
-    return StructuredTool(
+    return _compact_tool_class()(
         name=tool.name,
         description=tool.description,
         args_schema=CompactSchema(schema, model),
-        func=call,
+        func=tool.func,
         return_direct=tool.return_direct,
+        metadata=tool.metadata,
+        tags=tool.tags,
+        original=tool,
     )
 
 
