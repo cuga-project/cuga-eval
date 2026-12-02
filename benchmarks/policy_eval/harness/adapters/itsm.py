@@ -99,6 +99,19 @@ def _finish_review_hook(ctx: "RunContext", run_dir: Path) -> Any:
         ) from e
 
 
+def _tools_in_run(
+    task: Dict[str, Any], agent_specs: List[Dict[str, Any]], env: Optional[Dict[str, str]] = None
+) -> List[str]:
+    """The tools of the run, as the policy layer sees them: the task's selected tools, or with EOG_ALL_TOOLS=1 every tool
+    the agent gets (``eog_env.py``: the domain's tools without the task's restricted ones). A component that writes per
+    tool (tool notes, policy lines) must cover what the agent can call: notes on the selected tools alone would mark
+    them, and would drop a remedy tool outside that list."""
+    env = os.environ if env is None else env
+    if env.get("EOG_ALL_TOOLS") == "1":
+        return [t["name"] for t in agent_specs]
+    return list(task["selected_tools"])
+
+
 REVIEW_OPTIONS = ("show_data", "bind_quote", "minimal_fix", "check_values", "offered_steps")
 
 
@@ -171,7 +184,7 @@ class ItsmAdapter:
             request=task["user_prompt"],
             system_prompt=task["system_prompt"],
             tool_specs=json.loads((HOME / f"tasks/{task.get('domain') or 'itsm'}_tools.json").read_text()),
-            tools_in_run=task["selected_tools"],
+            tools_in_run=_tools_in_run(task, self.env.specs),
             principal={
                 "id": self.env.user_info.get("user_id"),
                 "role": me.get("role") if isinstance(me, dict) else None,

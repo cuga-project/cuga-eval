@@ -513,6 +513,15 @@ def test_eog_tool_search_switches_set_the_cuga_settings_and_none_is_set_without_
     }
 
 
+def test_eog_tools_of_the_run_are_the_selected_tools_or_with_all_tools_what_the_agent_gets():
+    from policy_eval.harness.adapters.itsm import _tools_in_run
+
+    task = {"selected_tools": ["read_a", "write_b"]}
+    agent_specs = [{"name": "read_a"}, {"name": "write_b"}, {"name": "add_member"}]
+    assert _tools_in_run(task, agent_specs, {}) == ["read_a", "write_b"]
+    assert _tools_in_run(task, agent_specs, {"EOG_ALL_TOOLS": "1"}) == ["read_a", "write_b", "add_member"]
+
+
 def test_eog_review_options_are_read_in_a_fixed_order_and_an_unknown_name_stops_the_run():
     from policy_eval.harness.adapters.itsm import _allowed_values, _review_options
 
