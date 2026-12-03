@@ -85,13 +85,12 @@ NO_FC = {
     _P + "CUGA_LITE_EXECUTION_MODE": None,
     _P + "CUGA_LITE_FC_PROMPT_FRAGMENTS": None,
 }  # CodeAct, not function calling
-TEXT_AGENT = {  # the oldest agent: verify gate on, no decomposition setting, no tool-call caps, no claim retry
+TEXT_AGENT = {  # the oldest agent: verify gate on, no decomposition setting, no tool-call caps
     _P + "PRE_EXECUTE_VERIFY_ENABLED": "true",
     _P + "DECOMPOSITION_STRATEGY": None,
     _P + "MAX_TOOL_CALLS_PER_BLOCK": None,
     _P + "MAX_TOOL_CALLS_PER_RUN": None,
     _P + "MAX_TOOL_CALLS_PER_THREAD": None,
-    _P + "CUGA_LITE_UNEXECUTED_CLAIM_RETRY": None,
     **NO_FC,
 }
 

@@ -42,7 +42,11 @@ def _bench() -> Any:
 RULE_FILES = {  # general instructions for the agent, each behind a flag that is off by default
     "AB_AGENT_RULES": "automationbench_agent_rules.md",  # read the procedure first, list worksheets, change only what was asked
     "AB_SPAWN_RULES": "automationbench_spawn_rules.md",  # read-only sub-agents (needs DYNACONF_AGENT_SPAWN__ENABLED=true)
+    "AB_RECORD_RULES2": "automationbench_record_rules_v2.md",  # 7 general record rules: authority order, exact values, report only what was asked
 }
+
+
+DATE_RULES_FILE = "automationbench_date_rules.md"  # AB_DATE_RULES: one instruction, placed after the date line of AB_SHOW_DATE
 
 
 def policy_date(task_time: Any, world_time: str, mode: str) -> str:
@@ -142,6 +146,19 @@ def _after(fn: Callable, then: Callable[[], None]) -> Callable:
     return call
 
 
+def check_usage(models: List[Any]) -> Dict[str, Dict[str, Any]]:
+    """Usage rows (as ``run.usage_rows`` merges them) of the check models an adapter builds outside the runtime: one row
+    per component, with the model's name, calls and tokens. A check that made no call still has its row, with zeros."""
+    rows: Dict[str, Dict[str, Any]] = {}
+    for component, model in models:
+        row = rows.setdefault(
+            component, {"model": model.model_name, "calls": 0, "input_tokens": 0, "output_tokens": 0}
+        )
+        for k in ("calls", "input_tokens", "output_tokens"):
+            row[k] += (getattr(model, "usage", {}) or {}).get(k, 0) or 0
+    return rows
+
+
 def _with_agent_rules(system: str) -> str:
     """Add the instruction files whose flag is set. Added to the agent's instructions only; policy checks do not read
     them as policy."""
@@ -176,6 +193,14 @@ class AutomationBenchAdapter:
             if os.environ.get("AB_SHORTLISTER")
             else {}
         ),
+        # AB_FIND_TOOLS_COMPACT=1: CUGA's short find_tools result (advanced_features.cuga_lite_find_tools_compact; needs
+        # a CUGA that has the setting). An entry of this adapter's env, so other benchmarks do not get it and env_hash
+        # covers it.
+        **(
+            {"DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FIND_TOOLS_COMPACT": "true"}
+            if os.environ.get("AB_FIND_TOOLS_COMPACT")
+            else {}
+        ),
     }
     grace = 300.0
     default_timeout = 1800.0  # as the old runner
@@ -189,6 +214,7 @@ class AutomationBenchAdapter:
     def __init__(self, run_dir: Optional[Path] = None, set_id: Optional[str] = None, run: str = ""):
         self.run_dir, self.run_name = run_dir, run
         self.log: List[Dict[str, Any]] = []
+        self.check_models: List[Any] = []  # (component, model) of the checks built in _hooks
 
     def task_ids(self, set_id: str) -> List[str]:
         return set_task_ids(set_entry(set_id, (self.benchmark,)))
@@ -215,13 +241,18 @@ class AutomationBenchAdapter:
         if fix:
             fix(self.world)
             fns = [_after(fn, lambda: fix(self.world)) for fn in fns]
+        self.fns = fns  # AB_SHOW_RECORDS reads the world with them
+        self.request_text = "\n\n".join(m["content"] for m in task["prompt"] if m["role"] == "user")
         self.tools = [bench.make_tool(fn, self.world, self.log) for fn in fns]
         self.app_by_tool = {fn.__name__: bench.tool_app(fn) for fn in fns}
         # the world's clock: the task's world time, and the day of the run for a task that has none
         world_time = str(self.world.meta.current_time or "").replace("Z", "+00:00")
         ActivityTracker().current_date = world_time or None
         if os.environ.get("AB_SHOW_DATE") and world_time:  # audit: the agent sees the world's date
-            system = f"Current date and time: {world_time}\n\n{system}"
+            date_line = f"Current date and time: {world_time}"
+            if os.environ.get("AB_DATE_RULES"):  # off by default: how to use that date (needs AB_SHOW_DATE)
+                date_line += ". " + (Path(__file__).parent / DATE_RULES_FILE).read_text().strip()
+            system = f"{date_line}\n\n{system}"
         by_name = {fn.__name__: fn for fn in fns}
         extra: Dict[str, Any] = {}
         if "data_list" in getattr(
@@ -272,7 +303,11 @@ class AutomationBenchAdapter:
         agent = CugaAgent(
             tool_provider=AppToolsProvider(
                 agent_tools(parts, self.tools, self.log, turns, live),
-                lambda t: self.app_by_tool.get(t.name, "policy"),  # real app names, as in AppWorld
+                # real app names, as in AppWorld; the policy layer's own tools: app "policy", or no app with
+                # AB_POLICY_TOOLS_NO_APP=1 (bound from the first model call in dynamic binding)
+                lambda t: self.app_by_tool.get(
+                    t.name, "" if os.environ.get("AB_POLICY_TOOLS_NO_APP") else "policy"
+                ),
                 # audit: one line per app, made once from tool names and descriptions only (AB_APP_DESC)
                 json.loads((Path(__file__).parents[3] / "automationbench/app_descriptions.json").read_text())
                 if os.environ.get("AB_APP_DESC")
@@ -283,10 +318,119 @@ class AutomationBenchAdapter:
             auto_load_policies=False,
             filesystem_sync=False,
             enable_knowledge=False,
-            **hooks_kwarg(parts),
+            **self._hooks(parts),
         )
         thread = f"ab-{self.task_id}"
-        return await drive_one_request(agent, parts, ctx.request, thread, timeout, turns, live, self.log)
+        out = await drive_one_request(agent, parts, ctx.request, thread, timeout, turns, live, self.log)
+        out.usage.update(check_usage(self.check_models))
+        return out
+
+    def _check_model(self, component: str, model: str) -> Any:
+        """A model for a check this adapter builds itself (decision check, final review). The runtime does not see these
+        models, so the adapter keeps them and reports their tokens with the outcome (``check_usage``)."""
+        from cuga.policy_layer.llm import openai_json_model
+
+        made = openai_json_model(model, timeout=180, max_tokens=16000)
+        self.check_models.append((component, made))
+        return made
+
+    def _hooks(self, parts: "RuntimeParts") -> Dict[str, Any]:
+        """The policy layer's hooks, plus experimental polisys hooks, each behind a switch that is off by default:
+        AB_SHOW_RECORDS (data overview), AB_DECISION_CHECK / AB_ONE_MESSAGE (decision check, one-message hold),
+        AB_FINISH_REVIEW (final review) and AB_RULES_FILE=<dir> (the task's given rules in the rule format; AB_RULES_MODE
+        picks the layers, default plain,every,clear3,ownnote)."""
+        kw = hooks_kwarg(parts)
+        if os.environ.get(
+            "AB_SHOW_RECORDS"
+        ):  # experiment, off by default: the records read at the start, at every call
+            from cuga.policy_layer.experimental.guidance.records_view import RecordsViewHooks
+            from cuga.policy_layer.ruleset import is_write_tool
+
+            from .automationbench_listing import list_world
+
+            fns, world, bench = self.fns, self.world, _bench()
+            log = Path(self.run_dir) / ".cuga" / self.task_id / "records_view.jsonl"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            data = lambda: list_world(fns, world, bench.tool_app, is_write_tool)[0]  # noqa: E731
+            audit = lambda e: log.open("a").write(json.dumps(e) + "\n")  # noqa: E731
+            view = RecordsViewHooks(data, int(os.environ.get("AB_SHOW_RECORDS_CHARS", "90000")), audit=audit)
+            kw = {"hooks": list(kw.get("hooks") or []) + [view]}
+        if os.environ.get("AB_DECISION_CHECK") or os.environ.get("AB_ONE_MESSAGE"):
+            # experiment, off by default: polisys checks of the agent's record decisions (a model, quote-checked) and of
+            # a second message to the same recipient (code, held once); polisys experimental/checks/decision_check.py
+            from cuga.policy_layer.experimental.checks.decision_check import DecisionCheckHooks
+            from cuga.policy_layer.ruleset import is_write_tool
+
+            from .automationbench_listing import list_world
+
+            dlog = Path(self.run_dir) / ".cuga" / self.task_id / "decision_check.jsonl"
+            dlog.parent.mkdir(parents=True, exist_ok=True)
+            fns, world, bench = self.fns, self.world, _bench()
+            check = DecisionCheckHooks(
+                self.request_text,
+                self._check_model(
+                    "decision_check", os.environ.get("AB_DECISION_CHECK_MODEL", "deepseek-4-1-flash")
+                ),
+                policy_fn=lambda: (
+                    getattr(self, "_rules_hook", None) and getattr(self._rules_hook, "_text", "") or ""
+                ),
+                data_fn=lambda: "\n".join(
+                    json.dumps(r, default=str, ensure_ascii=False)
+                    for recs in list_world(fns, world, bench.tool_app, is_write_tool)[0].values()
+                    for r in recs
+                ),
+                is_write=is_write_tool,
+                decisions=bool(os.environ.get("AB_DECISION_CHECK")),
+                **({"strict": True} if os.environ.get("AB_DECISION_CHECK_STRICT") else {}),
+                one_message=bool(os.environ.get("AB_ONE_MESSAGE")),
+                audit=lambda e: dlog.open("a").write(json.dumps(e, default=str) + "\n"),
+            )
+            kw = {"hooks": list(kw.get("hooks") or []) + [check]}
+        if os.environ.get(
+            "AB_FINISH_REVIEW"
+        ):  # experiment, off by default: one quote-checked review before the reply
+            from cuga.policy_layer.experimental.finish.finish_review import FinishReviewHooks
+            from cuga.policy_layer.ruleset import is_write_tool
+
+            rlog = Path(self.run_dir) / ".cuga" / self.task_id / "finish_review.jsonl"
+            rlog.parent.mkdir(parents=True, exist_ok=True)
+            review = FinishReviewHooks(
+                self.request_text,
+                self._check_model(
+                    "finish_review", os.environ.get("AB_FINISH_REVIEW_MODEL", "deepseek-4-1-flash")
+                ),
+                is_write_tool,
+                audit=lambda e: rlog.open("a").write(json.dumps(e) + "\n"),
+                policy_fn=lambda: (
+                    getattr(self, "_rules_hook", None) and getattr(self._rules_hook, "_text", "") or ""
+                ),
+                # experiment, off by default: a skip based on the record's own data stands; no write a rule forbids
+                **({"narrow": True} if os.environ.get("AB_FINISH_REVIEW_NARROW") else {}),
+            )
+            kw = {"hooks": list(kw.get("hooks") or []) + [review]}
+        folder = os.environ.get("AB_RULES_FILE")
+        if not folder:
+            return kw
+        if not Path(folder).is_dir():  # a wrong path would run the arm without its rules
+            raise ValueError(f"AB_RULES_FILE is not a folder: {folder}")
+        f = Path(folder) / f"{self.task_id}.json"
+        if not f.exists():  # the arm would mix tasks with rules and tasks without, and nothing would show it
+            raise FileNotFoundError(f"AB_RULES_FILE: no rules file for task {self.task_id} in {folder}")
+        from cuga.policy_layer.experimental.guidance.given_rules.rules_file import RulesFileHooks
+
+        world = self.world
+        audit = Path(self.run_dir) / ".cuga" / self.task_id / "rules_audit.jsonl"
+        audit.parent.mkdir(parents=True, exist_ok=True)
+        hook = RulesFileHooks(
+            json.loads(f.read_text()),
+            json.loads(world.model_dump_json()),
+            set(os.environ.get("AB_RULES_MODE", "plain,every,clear3,ownnote").split(",")),
+            world_fn=lambda: json.loads(world.model_dump_json()),
+            tool_app=dict(self.app_by_tool),
+            audit_path=str(audit),
+        )
+        self._rules_hook = hook  # the review (AB_FINISH_REVIEW) reads the rules text it showed
+        return {"hooks": list(kw.get("hooks") or []) + [hook]}
 
     async def grade(self) -> Score:
         score = automationbench_score(_bench().score(self.world, self.info, self.initial))
