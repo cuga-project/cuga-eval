@@ -44,6 +44,10 @@ MIN_WAIT, MAX_WAIT = 3.0, 65.0
 # a 400 quota_exceeded is waited out like a 429, for at most this long per request: a throughput quota clears in
 # minutes (longest wait seen 2026-11-22..24: 378 s), and a daily or spend quota would hold every request for an hour
 QUOTA_MAX_WAIT = 600.0
+# a chat reply with HTTP 2xx and "choices": null (seen on one OpenAI-compatible gateway in 2026-11, status 202, moderation
+# null; the same request sent again returned a normal reply) is asked again, at most this many times; the OpenAI client
+# raises on it
+NULL_CHOICES_MAX = 8
 
 upstream = ""
 NO_CACHE = False
@@ -86,7 +90,7 @@ async def forward(request: Request) -> Response:
     resp: httpx.Response | None = None
     error = ""
 
-    gave_up, quota_since = True, 0.0
+    gave_up, quota_since, null_tries = True, 0.0, 0
     for attempt in range(MAX_ATTEMPTS):
         while (
             delay := blocked_until - time.monotonic()
@@ -106,6 +110,18 @@ async def forward(request: Request) -> Response:
                 b"quota_exceeded" in resp.content
             )  # a throughput quota of the endpoint: wait, as for a 429
         if resp is not None and resp.status_code != 429 and resp.status_code < 500 and not quota:
+            empty = await null_choices(request.url.path, stream, resp)
+            if empty is not None and null_tries < NULL_CHOICES_MAX:
+                null_tries += 1
+                pause = min(MAX_WAIT, MIN_WAIT * 2**null_tries)
+                log(
+                    f"null choices {null_tries}/{NULL_CHOICES_MAX} {request.url.path} (HTTP {resp.status_code}, {empty}); "
+                    f"asking again in {pause:.0f}s"
+                )
+                await resp.aclose()
+                waited += pause
+                await asyncio.sleep(pause)  # this request only: not a rate limit of the gateway
+                continue
             gave_up = False
             break
         pause = wait_seconds(resp, attempt)
@@ -146,6 +162,23 @@ async def forward(request: Request) -> Response:
     record(request.url.path, payload, resp, attempt + 1, waited, started, "", content)
     out_headers = {k: v for k, v in out_headers.items() if k.lower() != "content-encoding"}
     return Response(content, status_code=resp.status_code, headers=out_headers)
+
+
+async def null_choices(path: str, stream: bool, resp: httpx.Response) -> str | None:
+    """For a non-streamed chat reply with HTTP 2xx: a short description when its "choices" is null or missing and no
+    content filter answered (a filtered request would get the same reply again), else None. Reads the body; the caller
+    reads it again from the response's cache."""
+    if stream or not path.endswith("/chat/completions") or not 200 <= resp.status_code < 300:
+        return None
+    await resp.aread()
+    try:
+        data = json.loads(resp.content)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("choices") or data.get("error") or data.get("moderation"):
+        return None
+    meta = json.dumps({k: v for k, v in data.items() if k.endswith("metadata")}, default=str)[:120]
+    return f"metadata {meta}, keys {sorted(data)[:12]}"
 
 
 def record(path, payload, resp, attempts, waited, started, error, content: bytes | None = None) -> None:
