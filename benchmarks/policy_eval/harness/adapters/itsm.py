@@ -28,6 +28,9 @@ if TYPE_CHECKING:
 
 HOME = BENCHMARKS / "enterpriseops_gym"
 _P = "DYNACONF_ADVANCED_FEATURES__"
+# cuga turns find_tools on when the agent has more tools than ``shortlisting_tool_threshold`` (default 35). 120 is above
+# the tool count of every domain here (89 to 93) and below cuga's limit on bound tools (128).
+NO_TOOL_SEARCH_THRESHOLD = 120
 
 
 def _tool_search_settings() -> Dict[str, Any]:
@@ -40,9 +43,23 @@ def _tool_search_settings() -> Dict[str, Any]:
     description and the parameter names); it needs a cuga that has ``cuga_lite_find_tools_compact``, and is meant for a
     binding that gives the found tools their full schema (EOG_ALL_TOOLS=1). A switch is on only with the value 1.
     EOG_VERIFIER_REVISIONS=1 grades with the corrected checks of tasks/verifier_revisions.json (eog_env.load_task);
-    without it the grading is the published one."""
+    without it the grading is the published one.
+    EOG_NO_TOOL_SEARCH=1 (experiment, off by default) keeps find_tools off: it raises ``shortlisting_tool_threshold``
+    above the tool count, so in function calling cuga binds every tool the agent has. With EOG_ALL_TOOLS=1 that is every
+    tool of the domain, visible at each model call. EOG_FC_BIND, EOG_FT_NAMES and EOG_FT_COMPACT are settings of
+    find_tools and stop the run when set with it."""
     env = os.environ
     out: Dict[str, Any] = {}
+    if env.get("EOG_NO_TOOL_SEARCH") == "1":
+        clash = [
+            n for n in ("EOG_FC_BIND", "EOG_FT_NAMES", "EOG_FT_COMPACT") if env.get(n) not in (None, "", "0")
+        ]
+        if clash:
+            raise RuntimeError(
+                f"EOG_NO_TOOL_SEARCH=1 cannot be combined with {clash}: they are find_tools settings"
+            )
+        out[_P + "SHORTLISTING_TOOL_THRESHOLD"] = NO_TOOL_SEARCH_THRESHOLD
+        return out
     if env.get("EOG_ALL_TOOLS") == "1":
         out.update(FC_DYNAMIC)
     if env.get("EOG_FC_BIND"):
