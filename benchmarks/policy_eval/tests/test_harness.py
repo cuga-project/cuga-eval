@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, Dict, List
 
 import pytest
 
@@ -528,6 +529,174 @@ def test_a_task_without_its_rules_file_is_an_error_and_not_a_run_without_rules(t
     monkeypatch.setenv("AB_RULES_FILE", str(tmp_path / "missing"))
     with pytest.raises(ValueError, match="not a folder"):
         adapter._hooks(SimpleNamespace(hooks=[]))
+
+
+def test_the_checks_read_the_rules_file_text_or_with_the_switch_the_rules_the_intake_found(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+    intake = SimpleNamespace(found_policy_text=lambda: "Company policies found in the data:\n1. [a] b")
+    monkeypatch.delenv("AB_POLICY_TEXT_INTAKE", raising=False)
+    assert adapter._policy_text(intake) == ""  # off by default
+    monkeypatch.setenv("AB_POLICY_TEXT_INTAKE", "1")
+    assert adapter._policy_text(intake).endswith("1. [a] b")
+    # no rule found yet is not an error
+    assert adapter._policy_text(SimpleNamespace(found_policy_text=lambda: "")) == ""
+    assert adapter.policy_text_errors == []
+    adapter._rules_hook = SimpleNamespace(
+        _text="given rules"
+    )  # a rules file wins: its text is what the agent saw
+    assert adapter._policy_text(intake) == "given rules"
+
+
+def _no_check_switches(monkeypatch):
+    for switch in (
+        "AB_SHOW_RECORDS",
+        "AB_DECISION_CHECK",
+        "AB_ONE_MESSAGE",
+        "AB_FINISH_REVIEW",
+        "AB_RULES_FILE",
+    ):
+        monkeypatch.delenv(switch, raising=False)
+
+
+def test_with_the_intake_switch_a_profile_without_the_intake_stops_at_setup(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    _no_check_switches(monkeypatch)
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+    monkeypatch.setenv("AB_POLICY_TEXT_INTAKE", "1")
+    with pytest.raises(ValueError, match="has no intake"):
+        adapter._hooks(SimpleNamespace(hooks=[], components={}))
+    with pytest.raises(ValueError, match="no found_policy_text"):  # a polisys without found_policy_text
+        adapter._hooks(SimpleNamespace(hooks=[], components={"intake": SimpleNamespace()}))
+    intake = SimpleNamespace(found_policy_text=lambda: "")
+    assert adapter._hooks(SimpleNamespace(hooks=[], components={"intake": intake})) == {}
+
+
+def test_without_the_intake_switch_nothing_changes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    _no_check_switches(monkeypatch)
+    monkeypatch.delenv("AB_POLICY_TEXT_INTAKE", raising=False)
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+    assert adapter._hooks(SimpleNamespace(hooks=[], components={})) == {}
+    assert adapter._hooks(SimpleNamespace(hooks=[], components={"intake": SimpleNamespace()})) == {}
+    assert adapter._policy_text(None) == ""
+    assert adapter._policy_text(SimpleNamespace(found_policy_text=lambda: 1 / 0)) == ""  # not called
+
+
+def test_an_error_of_found_policy_text_is_raised_and_kept_for_the_result(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    monkeypatch.setenv("AB_POLICY_TEXT_INTAKE", "1")
+    monkeypatch.delenv("AB_RULES_FILE", raising=False)
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+
+    def broken() -> str:
+        raise RuntimeError("intake-marker-7f3")
+
+    with pytest.raises(RuntimeError, match="intake-marker-7f3"):
+        adapter._policy_text(SimpleNamespace(found_policy_text=broken))
+    assert adapter.policy_text_errors == ["RuntimeError: intake-marker-7f3"]
+
+
+def test_a_compact_tool_schema_drops_null_options_and_the_tool_gets_the_same_arguments():
+    pytest.importorskip("langchain_core")
+    from typing import Optional
+
+    from langchain_core.tools import StructuredTool
+    from policy_eval.harness.adapters.automationbench import _compact_json, compact_tool
+
+    assert _compact_json(
+        {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None, "description": "d"}
+    ) == {
+        "type": "string",
+        "description": "d",
+    }
+    got = {}
+
+    def send(to: str, note: Optional[str] = None, count: int = 1) -> str:
+        """Send a note."""
+        got.update(to=to, note=note, count=count)
+        return "sent"
+
+    tool = compact_tool(StructuredTool.from_function(send))
+    schema = dict(tool.args_schema)
+    assert schema["properties"]["note"] == {"type": "string"} and schema["required"] == ["to"]
+    assert schema["properties"]["count"]["default"] == 1  # a real default stays
+    assert tool.invoke({"to": "x", "count": "2"}) == "sent" and got == {"to": "x", "note": None, "count": 2}
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):  # the tool's own parsing still decides, and raises as it does
+        tool.invoke({"to": "x", "count": "many"})
+
+
+def _outcome(call: Any) -> Any:
+    try:
+        return "returned", call()
+    except Exception as exc:  # noqa: BLE001 - the error the agent would see
+        return "raised", f"{type(exc).__name__}: {exc}"
+
+
+@pytest.mark.parametrize(
+    "args, kwargs",
+    [
+        (("a@example.com", "hello"), {}),  # positional, as CodeAct code may call a tool
+        ((), {"subject": "hello"}),  # a required argument missing
+        ((), {"to": "a@example.com", "copies": "many"}),  # a wrong type
+        ((), {"to": "a@example.com", "subjct": "hello"}),  # a misspelled argument
+        ((), {"to": "a@example.com", "subject": "hello"}),
+    ],
+    ids=["positional", "missing", "wrong_type", "misspelled", "valid"],
+)
+def test_a_compact_tool_runs_and_logs_as_the_original_tool(args, kwargs):
+    """AB_TOOL_SCHEMA_COMPACT changes only the schema the model reads. CUGA calls a bound tool in two ways: with no hooks it
+    calls the tool's own function (``coroutine or func``); behind its hook wrapper it calls ``tool.ainvoke(arguments)``.
+    Each way, the compact tool must return or raise what the original does, and leave the same tool log."""
+    pytest.importorskip("langchain_core")
+    import asyncio
+    import inspect
+
+    from policy_eval.harness.adapters.automationbench import _bench, compact_tool
+
+    def send_note(to: str, subject: str = "", copies: int = 1, world: Any = None) -> str:
+        """Send a note.
+
+        Args:
+            to: the recipient
+            subject: the subject line
+            copies: how many copies
+        """
+        return json.dumps({"to": to, "subject": subject, "copies": copies})
+
+    def direct(tool: Any) -> Any:
+        out = (tool.coroutine or tool.func)(*args, **kwargs)
+        return asyncio.run(out) if inspect.isawaitable(out) else out
+
+    def hooked(tool: Any) -> Any:
+        return asyncio.run(tool.ainvoke(dict(kwargs)))
+
+    def outcomes(make: Any) -> Any:
+        got = []
+        for way in [direct] if args else [direct, hooked]:  # ainvoke takes a dict of keywords
+            log: List[Dict[str, Any]] = []
+            tool = make(_bench().make_tool(send_note, object(), log))
+            outcome = _outcome(lambda: way(tool))
+            got.append((outcome, [{k: v for k, v in e.items() if k != "ms"} for e in log]))
+        return got
+
+    assert outcomes(compact_tool) == outcomes(lambda t: t)
 
 
 def test_the_short_find_tools_result_is_set_in_this_adapters_env_and_not_in_the_process():

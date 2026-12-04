@@ -1,0 +1,26 @@
+# experiments/ab-levels-b1-wait: the policy profile of the live AutomationBench method (SETUP.md, "The best
+# AutomationBench methods"): ab-levels-b1, and the first model call waits up to 120 s for the rules that the listing
+# finds (sources.listing_wait), so the agent starts with the rules found in the data. No rules file is given.
+# Run with AB_POLICY_TOOLS_NO_APP=1 (the policy layer's tools are bound from the first model call).
+policy:
+  package: none
+  sources: {data: true, discovery: false, listing: true, listing_data: true, request: false, listing_wait: 120}  # nothing on reads the request
+  authority: {supersedes: true, request_trusted: true}
+  checkers:
+    rules: off
+    compile: deepseek-4-1-flash  # the intake model (extraction of the listed rule records, and the check below)
+    gate: {mode: off}
+    verifier: {mode: off}
+    unasked_report: deny
+    write_checks: off  # separate hooks, as measured
+  organizers:
+    decision_table: on  # record_decisions tool + note (round B)
+    procedure_tools: off
+    guide: off
+    loop: off
+    sop_tracker: off
+    navigator: off
+    requirements_tracker: off
+  obligations: {producers: []}
+  decisions: {mode: off}
+  notes: {work_method: []}  # no read-back turn: the first final answer is the answer
