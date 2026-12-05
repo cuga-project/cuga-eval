@@ -42,8 +42,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DEPS = HERE / ".deps"
 DEFAULT_CUGA_PYTHON = DEPS / "cuga-agent" / ".venv" / "bin" / "python"
-# Every simulation has a tool-call budget: a run may ask for 1..80 (some tasks expect over 30 calls).
-MAX_TOOL_CALLS_LIMIT = 80
+# Every simulation has a tool-call budget: a run may ask for 1..120 (some tasks expect over 30 calls). tau2's own
+# limit, --max-steps (200 messages; a tool call and its result are two), usually ends a simulation near 85-90 calls.
+MAX_TOOL_CALLS_LIMIT = 120
 # The defaults are the reference setting: the CUGA configuration in cuga_config.toml (tests/test_default_config.py
 # pins it), alltools retrieval, 4 trials, at most 80 tool calls, the user simulator at low reasoning effort.
 DEFAULT_CUGA_CONFIG = HERE / "cuga_config.toml"
@@ -96,6 +97,33 @@ def git_head(path: Path) -> str | None:
     except Exception:
         return None
     return done.stdout.strip()
+
+
+def git_last_commit(path: Path) -> str | None:
+    """The last commit that changed a file under ``path``."""
+    command = ["git", "-C", str(path), "log", "-1", "--format=%H", "--", "."]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, check=True)  # noqa: S603
+    except Exception:
+        return None
+    return done.stdout.strip() or None
+
+
+def git_changed(path: Path) -> list[str] | None:
+    """Tracked files under ``path`` that differ from the checked-out commit (None when git cannot tell)."""
+    command = ["git", "-C", str(path), "status", "--porcelain", "--untracked-files=no", "--", "."]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, check=True)  # noqa: S603
+    except Exception:
+        return None
+    return [line[3:] for line in done.stdout.splitlines() if line.strip()]
+
+
+def openai_env(base_url: str, api_key: str) -> dict[str, str]:
+    """The ``OPENAI_*`` variables litellm's OpenAI route reads, for one key slot (its base ending in ``/v1``)."""
+    base = base_url.rstrip("/")
+    base = base if base.endswith("/v1") else f"{base}/v1"
+    return {"OPENAI_API_KEY": api_key, "OPENAI_BASE_URL": base, "OPENAI_API_BASE": base}
 
 
 @contextlib.contextmanager
@@ -173,9 +201,9 @@ def check_nl_judge(task_ids: list[str]) -> None:
     except Exception as e:  # the message may name the proxy host: show only the kind of failure
         raise SystemExit(
             f"tau2's NL-assertion judge grades {len(task_ids)} task(s) of this run ({', '.join(task_ids)}), "
-            f"and its model {model} did not answer through the user key slot ({type(e).__name__}, "
-            f"status {getattr(e, 'status_code', None)}). Leave those tasks out with --task-ids, or use a "
-            "user key slot that serves that model."
+            f"and its model {model} did not answer through the judge's key slot (--judge-key-slot, by default "
+            f"the user key slot; {type(e).__name__}, status {getattr(e, 'status_code', None)}). Leave those "
+            "tasks out with --task-ids, or pass a --judge-key-slot that serves that model."
         ) from None
 
 
@@ -298,6 +326,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="with --embed-key-slot: tau2's embedding model name -> the name the proxy serves it under, "
         'e.g. \'{"text-embedding-3-large": "provider/text-embedding-3-large"}\' (replaced on the wire only)',
     )
+    p.add_argument(
+        "--judge-key-slot",
+        default=None,
+        help="key slot for tau2's NL-assertion judge (banking_knowledge: task_102), whose model and arguments stay "
+        "tau2's: it becomes OPENAI_* in tau2's process once CUGA's environment is fixed (tau2's embedder reads it "
+        "too unless --embed-key-slot is given); default: the user key slot, as tau2 ships it",
+    )
     p.add_argument("--cuga-python", default=str(DEFAULT_CUGA_PYTHON))
     p.add_argument(
         "--cuga-config",
@@ -352,6 +387,11 @@ def main(argv: list[str] | None = None) -> int:
         slot_credentials(args.env_file, args.embed_key_slot)[:2]
         if args.embed_key_slot is not None
         else (None, None)
+    )
+    judge_env = (
+        openai_env(*slot_credentials(args.env_file, args.judge_key_slot)[:2])
+        if args.judge_key_slot is not None
+        else None
     )
 
     # tau2's own LLM calls go through litellm: the user simulator (pass a `litellm_proxy/...`
@@ -437,10 +477,15 @@ def main(argv: list[str] | None = None) -> int:
         auto_resume=args.auto_resume,
         log_level=args.log_level,
     )
+    from tau2.config import DEFAULT_LLM_NL_ASSERTIONS
+
     manifest = {
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "tau2_bench_commit": git_head(tau2_root),
         "cuga_commit": cuga_commit,
+        # this adapter's code: the last commit that changed benchmarks/tau3, and its tracked files that differ
+        "adapter_commit": git_last_commit(HERE),
+        "adapter_changed_files": git_changed(HERE),
         "agent": AGENT_NAME,
         "agent_llm": agent_llm,
         "user_llm": args.user_llm,
@@ -465,6 +510,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.embed_key_slot is not None:
         manifest["embed_key_slot"] = args.embed_key_slot
         manifest["embed_models"] = args.embed_models or {}
+    manifest["nl_judge_llm"] = DEFAULT_LLM_NL_ASSERTIONS  # tau2's, unchanged
+    if args.judge_key_slot is not None:
+        manifest["judge_key_slot"] = args.judge_key_slot
     if args.dry_run:
         print(json.dumps(manifest, indent=2))
         return 0
@@ -492,6 +540,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.show_cuga_config:
         return show_cuga_config(spec, config, cuga, tau2_root)
+    if judge_env is not None:
+        # The workers' environment is fixed above, so this reaches tau2's NL-assertion judge (an OpenAI-named model,
+        # read through OPENAI_*), not CUGA. The user simulator reads LITELLM_PROXY_*.
+        os.environ.update(judge_env)
     registry.register_agent_factory(make_agent_factory(spec), AGENT_NAME)
     judged = nl_judged_tasks(
         get_tasks(

@@ -312,9 +312,22 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="with --regrade: grade against the task files in the tau2 checkout, not the copies in results.json",
     )
+    parser.add_argument(
+        "--judge-key-slot",
+        default=None,
+        help="with --regrade: the key slot for tau2's NL-assertion judge, as run_tau3.py --judge-key-slot "
+        "(without it, a task graded by that judge cannot be re-graded)",
+    )
+    parser.add_argument("--env-file", type=Path, default=Path(__file__).resolve().parents[2] / ".env")
     args = parser.parse_args(argv)
     if args.fresh_tasks and not args.regrade:
         parser.error("--fresh-tasks needs --regrade")
+    if args.judge_key_slot is not None:
+        if not args.regrade:
+            parser.error("--judge-key-slot needs --regrade")
+        from run_tau3 import openai_env, slot_credentials
+
+        os.environ.update(openai_env(*slot_credentials(args.env_file, args.judge_key_slot)[:2]))
 
     from loguru import logger
 

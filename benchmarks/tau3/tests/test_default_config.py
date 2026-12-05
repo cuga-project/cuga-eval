@@ -35,6 +35,14 @@ def test_the_runner_defaults_to_the_reference_setting():
     assert run_tau3.DEFAULT_RETRIEVAL_CONFIG == "alltools"  # applied for banking_knowledge when none is given
 
 
+def test_a_run_may_raise_the_tool_call_budget_to_120():
+    run_tau3 = pytest.importorskip("run_tau3")
+    assert run_tau3.MAX_TOOL_CALLS_LIMIT == 120
+    assert run_tau3.parse_args([*USER_LLM, "--max-tool-calls", "120"]).max_tool_calls == 120
+    with pytest.raises(SystemExit, match="between 1 and 120"):
+        run_tau3.main([*USER_LLM, "--max-tool-calls", "121"])
+
+
 def test_the_default_configuration_is_unchanged():
     run_tau3 = pytest.importorskip("run_tau3")
     config = cuga_config.load(run_tau3.DEFAULT_CUGA_CONFIG)
