@@ -31,7 +31,7 @@ Models are reached through a LiteLLM proxy. A key slot `<n>` is the pair `LITELL
 
 The reference setting, listed in `run.sh`'s header: CUGA on GLM-5.3-Flash, a gpt-5.5 user simulator at reasoning
 effort low, alltools retrieval, every task of the base split, 4 trials, seed 300, at most 120 tool calls per
-simulation, and tau2's NL-assertion judge (it grades task_102) through `--judge-key-slot`. For other models or key
+simulation, and tau2's NL-assertion judge through `--judge-key-slot`. For other models or key
 slots, pass the options again, or call `run_tau3.py` directly (`--help`).
 
 Each run writes `runs/<name>/` (git-ignored): tau2's `results.json` (the input of `tau2 submit prepare`), tau2's

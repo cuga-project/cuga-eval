@@ -42,8 +42,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DEPS = HERE / ".deps"
 DEFAULT_CUGA_PYTHON = DEPS / "cuga-agent" / ".venv" / "bin" / "python"
-# Every simulation has a tool-call budget: a run may ask for 1..120 (some tasks expect over 30 calls). tau2's own
-# limit, --max-steps (200 messages; a tool call and its result are two), usually ends a simulation near 85-90 calls.
+# Every simulation has a tool-call budget: a run may ask for 1..120. tau2's own limit, --max-steps (200 messages; a
+# tool call and its result are two), applies as well.
 MAX_TOOL_CALLS_LIMIT = 120
 # The defaults are the reference setting: the CUGA configuration in cuga_config.toml (tests/test_default_config.py
 # pins it), alltools retrieval, 4 trials, at most 120 tool calls, the user simulator at low reasoning effort.
@@ -329,7 +329,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--judge-key-slot",
         default=None,
-        help="key slot for tau2's NL-assertion judge (banking_knowledge: task_102), whose model and arguments stay "
+        help="key slot for tau2's NL-assertion judge, whose model and arguments stay "
         "tau2's: it becomes OPENAI_* in tau2's process once CUGA's environment is fixed (tau2's embedder reads it "
         "too unless --embed-key-slot is given); default: the user key slot, as tau2 ships it",
     )

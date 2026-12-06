@@ -42,9 +42,8 @@ WORKER_SCRIPT = Path(__file__).resolve().with_name("worker.py")
 # Model-client settings every worker gets, on every agent role of CUGA's model file (configurations/models/
 # settings.openai.toml at the pinned commit). A rate-limited deployment answers 429 once its tokens-per-minute cap is
 # reached; the OpenAI client retries only twice by default, the error then ends CUGA's turn and tau2 restarts the
-# whole simulation — the long conversations most often, which biases a comparison. With 30 retries the client waits
-# out about 8 minutes of rate limits (server retry-after, else backoff up to 8 s per attempt), inside the relay's
-# wait for the next event (WorkerSpec.event_timeout).
+# whole simulation. With 30 retries the client waits out about 8 minutes of rate limits (server retry-after, else
+# backoff up to 8 s per attempt), inside the relay's wait for the next event (WorkerSpec.event_timeout).
 HARNESS_MODEL_EXTRA = {"max_retries": 30}
 MODEL_ROLES = ("planner", "chat", "final_answer", "code", "qa", "action")
 
