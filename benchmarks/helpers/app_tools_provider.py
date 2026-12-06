@@ -13,6 +13,10 @@ from typing import Callable, Dict, List, Optional
 from cuga.backend.cuga_graph.nodes.cuga_lite.providers.base import AppDefinition
 from cuga.backend.cuga_graph.nodes.cuga_lite.providers.langchain import DirectLangChainToolsProvider
 
+# Tools grouped under an empty app name have no app for CUGA's dynamic binding, so they are bound from the first model
+# call; the group stays in the app list (CUGA builds its tool list from it) with this description.
+NO_APP_NOTE = "tools that are always available, without find_tools: "
+
 
 class AppToolsProvider(DirectLangChainToolsProvider):
     def __init__(
@@ -31,7 +35,8 @@ class AppToolsProvider(DirectLangChainToolsProvider):
             AppDefinition(
                 name=app,
                 type="langchain",
-                description=self.descriptions.get(app) or f"{app} ({len(tools)} tools)",
+                description=self.descriptions.get(app)
+                or (f"{app} ({len(tools)} tools)" if app else NO_APP_NOTE + ", ".join(t.name for t in tools)),
             )
             for app, tools in self.groups.items()
         ]

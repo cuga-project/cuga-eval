@@ -1,0 +1,29 @@
+# EnterpriseOps-Gym, CUGA + tool notes only: the baseline with notes.tool_notes on.
+# Notes are written once per policy text and tool set by the agent's model and shown in the tool descriptions:
+# a policy condition for the call and the tool that makes it true (before), a value the policy fixes for an argument
+# (values), a further step the policy requires (after). unmet: as_stated keeps a "before" note only when the policy
+# itself states what to do if the condition is not met. With fix_with_tool the notes of these policies also told the
+# agent to activate users, entitlements, products and articles so that a validation passes: not used.
+# Made 2026-12-01 for arm 5 of the all-tools experiment (launch_g5notes/DECISION_RULE.md). Not a best profile.
+# batch_tools: 15 writes the notes in batches of 15 tools (one call for the 89-93 tools of a domain came back empty).
+# Meant for EOG_ALL_TOOLS=1, where the adapter gives the policy layer every tool the agent gets.
+policy:
+  package: none
+  sources: {data: false, discovery: false, request: false}
+  authority: {supersedes: false}
+  checkers:
+    rules: off
+    gate: {mode: off}
+    verifier: {mode: off}
+    write_checks: off
+  organizers:
+    procedure_tools: off
+    guide: off
+    loop: off
+    sop_tracker: off
+    navigator: off
+    requirements_tracker: off
+  obligations: {producers: []}
+  decisions: {mode: off}
+  notes:
+    tool_notes: {mode: on, model: agent, unmet: as_stated, cache_dir: ~/.cache/polisys/tool_notes_eog_g5, show: [before, values, after], batch_tools: 15}

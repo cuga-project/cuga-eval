@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, Dict, List
 
 import pytest
 
@@ -472,6 +473,306 @@ def test_a_result_of_another_code_or_profile_stops_the_run_unless_the_flag_says_
     assert hr.is_done(path, sha, phash, rerun_mismatch=True) is False
 
 
+def test_the_policy_checks_get_the_tasks_own_date_and_never_the_day_of_the_run():
+    from policy_eval.harness.adapters.automationbench import policy_date
+
+    task, now = "2025-03-03T09:00:00+00:00", "2026-11-23T10:15:00"
+    assert policy_date(task, task, "task") == task == policy_date(task, task, "clock")
+    # a task with no world time: its world runs at the real clock, which is not the task's date
+    assert policy_date(None, now, "task") == ""
+    assert policy_date(None, now, "clock") == now  # as before 2026-11-23, to repeat an old run
+    with pytest.raises(ValueError, match="AB_POLICY_DATE"):
+        policy_date(None, now, "now")
+
+
+def test_an_unset_policy_date_is_recorded_as_its_default_and_differs_from_a_run_before_the_switch():
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    defaults = AutomationBenchAdapter.switch_defaults
+    assert defaults == {"AB_POLICY_DATE": "task"}
+    before = {"AB_AGENT_RULES": "1"}  # a run from before 2026-11-24: the switch unset
+    now = {**defaults, **before}  # what run_many records for the same shell today
+    assert (
+        hr.switch_hash(now) == hr.switch_hash({**before, "AB_POLICY_DATE": "task"}) != hr.switch_hash(before)
+    )
+
+
+def test_the_checks_an_adapter_builds_itself_report_their_tokens():
+    from policy_eval.harness.adapters.automationbench import check_usage
+
+    def model(name, calls, tokens_in, tokens_out):
+        made = lambda system, user: ""  # noqa: E731
+        made.model_name = name
+        made.usage = {"calls": calls, "input_tokens": tokens_in, "output_tokens": tokens_out}
+        return made
+
+    rows = check_usage([("decision_check", model("m1", 2, 100, 10)), ("finish_review", model("m1", 0, 0, 0))])
+    assert rows == {
+        "decision_check": {"model": "m1", "calls": 2, "input_tokens": 100, "output_tokens": 10},
+        "finish_review": {"model": "m1", "calls": 0, "input_tokens": 0, "output_tokens": 0},
+    }
+    assert check_usage([]) == {}  # an arm without these checks adds no row
+
+
+def test_a_task_without_its_rules_file_is_an_error_and_not_a_run_without_rules(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    for switch in ("AB_SHOW_RECORDS", "AB_DECISION_CHECK", "AB_ONE_MESSAGE", "AB_FINISH_REVIEW"):
+        monkeypatch.delenv(switch, raising=False)
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+    adapter.task_id = "task-with-no-file"
+    monkeypatch.setenv("AB_RULES_FILE", str(tmp_path))
+    with pytest.raises(FileNotFoundError, match="task-with-no-file"):
+        adapter._hooks(SimpleNamespace(hooks=[]))
+    monkeypatch.setenv("AB_RULES_FILE", str(tmp_path / "missing"))
+    with pytest.raises(ValueError, match="not a folder"):
+        adapter._hooks(SimpleNamespace(hooks=[]))
+
+
+def test_the_checks_read_the_rules_file_text_or_with_the_switch_the_rules_the_intake_found(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+    intake = SimpleNamespace(found_policy_text=lambda: "Company policies found in the data:\n1. [a] b")
+    monkeypatch.delenv("AB_POLICY_TEXT_INTAKE", raising=False)
+    assert adapter._policy_text(intake) == ""  # off by default
+    monkeypatch.setenv("AB_POLICY_TEXT_INTAKE", "1")
+    assert adapter._policy_text(intake).endswith("1. [a] b")
+    # no rule found yet is not an error
+    assert adapter._policy_text(SimpleNamespace(found_policy_text=lambda: "")) == ""
+    assert adapter.policy_text_errors == []
+    adapter._rules_hook = SimpleNamespace(
+        _text="given rules"
+    )  # a rules file wins: its text is what the agent saw
+    assert adapter._policy_text(intake) == "given rules"
+
+
+def _no_check_switches(monkeypatch):
+    for switch in (
+        "AB_SHOW_RECORDS",
+        "AB_DECISION_CHECK",
+        "AB_ONE_MESSAGE",
+        "AB_FINISH_REVIEW",
+        "AB_RULES_FILE",
+    ):
+        monkeypatch.delenv(switch, raising=False)
+
+
+def test_with_the_intake_switch_a_profile_without_the_intake_stops_at_setup(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    _no_check_switches(monkeypatch)
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+    monkeypatch.setenv("AB_POLICY_TEXT_INTAKE", "1")
+    with pytest.raises(ValueError, match="has no intake"):
+        adapter._hooks(SimpleNamespace(hooks=[], components={}))
+    with pytest.raises(ValueError, match="no found_policy_text"):  # a polisys without found_policy_text
+        adapter._hooks(SimpleNamespace(hooks=[], components={"intake": SimpleNamespace()}))
+    intake = SimpleNamespace(found_policy_text=lambda: "")
+    assert adapter._hooks(SimpleNamespace(hooks=[], components={"intake": intake})) == {}
+
+
+def test_without_the_intake_switch_nothing_changes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    _no_check_switches(monkeypatch)
+    monkeypatch.delenv("AB_POLICY_TEXT_INTAKE", raising=False)
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+    assert adapter._hooks(SimpleNamespace(hooks=[], components={})) == {}
+    assert adapter._hooks(SimpleNamespace(hooks=[], components={"intake": SimpleNamespace()})) == {}
+    assert adapter._policy_text(None) == ""
+    assert adapter._policy_text(SimpleNamespace(found_policy_text=lambda: 1 / 0)) == ""  # not called
+
+
+def test_an_error_of_found_policy_text_is_raised_and_kept_for_the_result(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    monkeypatch.setenv("AB_POLICY_TEXT_INTAKE", "1")
+    monkeypatch.delenv("AB_RULES_FILE", raising=False)
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+
+    def broken() -> str:
+        raise RuntimeError("intake-marker-7f3")
+
+    with pytest.raises(RuntimeError, match="intake-marker-7f3"):
+        adapter._policy_text(SimpleNamespace(found_policy_text=broken))
+    assert adapter.policy_text_errors == ["RuntimeError: intake-marker-7f3"]
+
+
+def test_a_compact_tool_schema_drops_null_options_and_the_tool_gets_the_same_arguments():
+    pytest.importorskip("langchain_core")
+    from typing import Optional
+
+    from langchain_core.tools import StructuredTool
+    from policy_eval.harness.adapters.automationbench import _compact_json, compact_tool
+
+    assert _compact_json(
+        {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None, "description": "d"}
+    ) == {
+        "type": "string",
+        "description": "d",
+    }
+    got = {}
+
+    def send(to: str, note: Optional[str] = None, count: int = 1) -> str:
+        """Send a note."""
+        got.update(to=to, note=note, count=count)
+        return "sent"
+
+    tool = compact_tool(StructuredTool.from_function(send))
+    schema = dict(tool.args_schema)
+    assert schema["properties"]["note"] == {"type": "string"} and schema["required"] == ["to"]
+    assert schema["properties"]["count"]["default"] == 1  # a real default stays
+    assert tool.invoke({"to": "x", "count": "2"}) == "sent" and got == {"to": "x", "note": None, "count": 2}
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):  # the tool's own parsing still decides, and raises as it does
+        tool.invoke({"to": "x", "count": "many"})
+
+
+def _outcome(call: Any) -> Any:
+    try:
+        return "returned", call()
+    except Exception as exc:  # noqa: BLE001 - the error the agent would see
+        return "raised", f"{type(exc).__name__}: {exc}"
+
+
+@pytest.mark.parametrize(
+    "args, kwargs",
+    [
+        (("a@example.com", "hello"), {}),  # positional, as CodeAct code may call a tool
+        ((), {"subject": "hello"}),  # a required argument missing
+        ((), {"to": "a@example.com", "copies": "many"}),  # a wrong type
+        ((), {"to": "a@example.com", "subjct": "hello"}),  # a misspelled argument
+        ((), {"to": "a@example.com", "subject": "hello"}),
+    ],
+    ids=["positional", "missing", "wrong_type", "misspelled", "valid"],
+)
+def test_a_compact_tool_runs_and_logs_as_the_original_tool(args, kwargs):
+    """AB_TOOL_SCHEMA_COMPACT changes only the schema the model reads. CUGA calls a bound tool in two ways: with no hooks it
+    calls the tool's own function (``coroutine or func``); behind its hook wrapper it calls ``tool.ainvoke(arguments)``.
+    Each way, the compact tool must return or raise what the original does, and leave the same tool log."""
+    pytest.importorskip("langchain_core")
+    import asyncio
+    import inspect
+
+    from policy_eval.harness.adapters.automationbench import _bench, compact_tool
+
+    def send_note(to: str, subject: str = "", copies: int = 1, world: Any = None) -> str:
+        """Send a note.
+
+        Args:
+            to: the recipient
+            subject: the subject line
+            copies: how many copies
+        """
+        return json.dumps({"to": to, "subject": subject, "copies": copies})
+
+    def direct(tool: Any) -> Any:
+        out = (tool.coroutine or tool.func)(*args, **kwargs)
+        return asyncio.run(out) if inspect.isawaitable(out) else out
+
+    def hooked(tool: Any) -> Any:
+        return asyncio.run(tool.ainvoke(dict(kwargs)))
+
+    def outcomes(make: Any) -> Any:
+        got = []
+        for way in [direct] if args else [direct, hooked]:  # ainvoke takes a dict of keywords
+            log: List[Dict[str, Any]] = []
+            tool = make(_bench().make_tool(send_note, object(), log))
+            outcome = _outcome(lambda: way(tool))
+            got.append((outcome, [{k: v for k, v in e.items() if k != "ms"} for e in log]))
+        return got
+
+    assert outcomes(compact_tool) == outcomes(lambda t: t)
+
+
+def test_the_short_find_tools_result_is_set_in_this_adapters_env_and_not_in_the_process():
+    # in a child: env_extra is read when the module is imported
+    code = (
+        "import os, sys; sys.path.append(sys.argv[1]);"
+        "from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter as A, DATE_RULES_FILE;"
+        "from pathlib import Path; import policy_eval.harness.adapters.automationbench as m;"
+        "k = 'DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FIND_TOOLS_COMPACT';"
+        "print(A.env_extra.get(k), k in os.environ, (Path(m.__file__).parent / DATE_RULES_FILE).is_file())"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(BENCHMARKS)],
+        env={**os.environ, "AB_FIND_TOOLS_COMPACT": "1"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.split() == ["true", "False", "True"]
+
+
+def test_eog_tool_search_switches_set_the_cuga_settings_and_none_is_set_without_them(monkeypatch):
+    from policy_eval.harness.adapters.itsm import _tool_search_settings
+
+    for name in ("EOG_ALL_TOOLS", "EOG_FC_BIND", "EOG_FT_NAMES", "EOG_FT_COMPACT"):
+        monkeypatch.delenv(name, raising=False)
+    assert _tool_search_settings() == {}
+    monkeypatch.setenv("EOG_FT_COMPACT", "0")  # only the value 1 turns a switch on
+    monkeypatch.setenv("EOG_FT_NAMES", "0")
+    assert _tool_search_settings() == {}
+    monkeypatch.setenv("EOG_FT_COMPACT", "1")
+    assert _tool_search_settings() == {"DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FIND_TOOLS_COMPACT": "true"}
+    monkeypatch.setenv("EOG_FT_NAMES", "1")
+    monkeypatch.setenv("EOG_FC_BIND", "apps")
+    assert _tool_search_settings() == {
+        "DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FIND_TOOLS_COMPACT": "true",
+        "DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FIND_TOOLS_NAMES_LIST": "true",
+        "DYNACONF_ADVANCED_FEATURES__CUGA_LITE_FC_DYNAMIC_TOOLS": "apps",
+    }
+
+
+def test_eog_tools_of_the_run_are_the_selected_tools_or_with_all_tools_what_the_agent_gets():
+    from policy_eval.harness.adapters.itsm import _tools_in_run
+
+    task = {"selected_tools": ["read_a", "write_b"]}
+    agent_specs = [{"name": "read_a"}, {"name": "write_b"}, {"name": "add_member"}]
+    assert _tools_in_run(task, agent_specs, {}) == ["read_a", "write_b"]
+    assert _tools_in_run(task, agent_specs, {"EOG_ALL_TOOLS": "1"}) == ["read_a", "write_b", "add_member"]
+
+
+def test_eog_review_options_are_read_in_a_fixed_order_and_an_unknown_name_stops_the_run():
+    from policy_eval.harness.adapters.itsm import _allowed_values, _review_options
+
+    assert _review_options({}) == []
+    assert _review_options({"EOG_FINISH_REVIEW_OPTS": " minimal_fix, show_data "}) == [
+        "show_data",
+        "minimal_fix",
+    ]
+    with pytest.raises(RuntimeError, match="unknown option"):
+        _review_options({"EOG_FINISH_REVIEW_OPTS": "show_data,show_all"})
+    specs = [
+        {
+            "name": "send_note",
+            "inputSchema": {
+                "properties": {
+                    "kind": {"enum": ["report", "alert"]},
+                    "text": {},
+                    "tone": {"description": "formal or casual"},
+                }
+            },
+        },
+        {"name": "read_note", "inputSchema": {"properties": {"id": {"type": "string"}}}},
+    ]
+    assert _allowed_values(specs) == {"send_note": {"kind": ["report", "alert"], "tone": "formal or casual"}}
+
+
 def test_switches_from_the_shell_are_recorded_and_a_folder_holds_one_set_of_them(tmp_path):
     env = {
         "AB_AGENT_RULES": "1",
@@ -608,6 +909,18 @@ def test_old_callers_that_name_a_model_keep_working(monkeypatch, tmp_path):
     assert costs.record("k", "n", policy={"input_tokens": 1_000_000}) == pytest.approx(0.15)
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert len(rows) == 3 and "component" not in rows[0]
+
+
+def test_a_free_endpoint_records_tokens_at_cost_zero_and_has_no_budget_stop(monkeypatch, tmp_path):
+    path = ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(costs, "BUDGET", 0.01)
+    monkeypatch.setattr(costs, "FREE_ENDPOINT", False)  # also when the tests run with POLICY_PILOT_FREE=1
+    usage = {"input_tokens": 1_000_000, "output_tokens": 0, "models": ["aws/gpt-oss-120b"]}
+    assert costs.record("k", "paid", agent=usage) == pytest.approx(0.15) and costs.over_budget()
+    monkeypatch.setattr(costs, "FREE_ENDPOINT", True)
+    assert costs.record("k", "free", agent=usage) == 0.0 and not costs.over_budget()
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [r["cost_usd"] for r in rows] == [0.15, 0.0] and rows[1]["agent_in"] == 1_000_000
 
 
 def test_usage_is_recorded_per_component(monkeypatch, tmp_path):
