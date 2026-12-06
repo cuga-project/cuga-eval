@@ -1,8 +1,8 @@
 """Run τ³-bench (tau2-bench v1.0.1) with CUGA as the agent — the same path as ``tau2 run``.
 
 ``run.sh`` next to this file runs the reference setting in full. The defaults here are that setting's
-benchmark side: the default CUGA configuration, alltools retrieval, 4 trials, seed 300, at most 80 tool
-calls per simulation and a user simulator at low reasoning effort. Models and key slots are named on the
+benchmark side: the default CUGA configuration, every task of the split, alltools retrieval, 4 trials, seed
+300, at most 120 tool calls per simulation and a user simulator at low reasoning effort. Models and key slots are named on the
 command line. Directly, with tau2-bench's own interpreter (``setup.sh`` builds it)::
 
     benchmarks/tau3/.deps/tau2-bench/.venv/bin/python benchmarks/tau3/run_tau3.py \\
@@ -46,12 +46,12 @@ DEFAULT_CUGA_PYTHON = DEPS / "cuga-agent" / ".venv" / "bin" / "python"
 # limit, --max-steps (200 messages; a tool call and its result are two), usually ends a simulation near 85-90 calls.
 MAX_TOOL_CALLS_LIMIT = 120
 # The defaults are the reference setting: the CUGA configuration in cuga_config.toml (tests/test_default_config.py
-# pins it), alltools retrieval, 4 trials, at most 80 tool calls, the user simulator at low reasoning effort.
+# pins it), alltools retrieval, 4 trials, at most 120 tool calls, the user simulator at low reasoning effort.
 DEFAULT_CUGA_CONFIG = HERE / "cuga_config.toml"
 DEFAULT_RETRIEVAL_CONFIG = "alltools"  # banking_knowledge: tau2's own default, recorded by name
 DEFAULT_NUM_TRIALS = 4
 DEFAULT_USER_LLM_ARGS = {"reasoning_effort": "low"}
-MAX_TOOL_CALLS_DEFAULT = 80
+MAX_TOOL_CALLS_DEFAULT = 120
 
 
 def read_env_file(path: Path) -> dict[str, str]:

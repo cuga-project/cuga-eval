@@ -26,16 +26,16 @@ Models are reached through a LiteLLM proxy. A key slot `<n>` is the pair `LITELL
 ## Run
 
 ```bash
-./run.sh                                                      # the reference setting: 96 tasks x 4 trials
+./run.sh                                                      # the reference setting: all 97 tasks x 4 trials
 ./run.sh --task-ids task_001 --num-trials 1 --save-to first   # any run_tau3.py option; later ones win
 ./run.sh --save-to <name> --auto-resume                       # finish a stopped run (tau2 reruns what is missing)
 ```
 
 `run.sh` passes the reference setting, listed in its header: CUGA on GLM-5.3-Flash, a gpt-5.5 user simulator at
-reasoning effort low, alltools retrieval, at most 80 tool calls per simulation, 4 trials, seed 300. It leaves out
-task_102, whose NL-assertion judge (`gpt-4.1-2025-04-14`) its key slots do not serve; `--judge-key-slot <n>` sends
-that judge through another slot, with tau2's model and arguments unchanged. For other models, call the runner
-directly:
+reasoning effort low, alltools retrieval, every task of the base split, 4 trials, seed 300, at most 120 tool calls
+per simulation. tau2 grades task_102 with an NL-assertion judge (`gpt-4.1-2025-04-14`); `--judge-key-slot <n>` sends
+that judge through a key slot that serves it, with tau2's model and arguments unchanged. For other models, call the
+runner directly:
 
 ```bash
 .deps/tau2-bench/.venv/bin/python run_tau3.py --agent-llm <model> --key-slot <n> \
