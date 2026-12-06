@@ -77,6 +77,20 @@ def _tool_search_settings() -> Dict[str, Any]:
     return out
 
 
+WORK_RULES_FILE = "eog_work_rules.md"
+
+
+def _work_rules() -> str:
+    """EOG_WORK_RULES=1 (experiment, off by default): three general working rules, appended after the task's policy in
+    the system prompt (``eog_work_rules.md`` next to this file). They hold for any task done in a live system under a
+    written policy: every value the request states goes into a field; a step the policy calls automatic is done by the
+    agent; a missing precondition that a tool can add is added. They name no task, record or value of the benchmark.
+    Without the switch the prompt is unchanged."""
+    if os.environ.get("EOG_WORK_RULES") != "1":
+        return ""
+    return (Path(__file__).parent / WORK_RULES_FILE).read_text().strip()
+
+
 def _finish_review_hook(ctx: "RunContext", run_dir: Path) -> Any:
     """EOG_FINISH_REVIEW=1 (experiment, off by default): one review when the agent first wants to finish (polisys
     ``experimental/finish/finish_review.py``). A model compares the request with the calls the agent made and its reply,
@@ -234,6 +248,9 @@ class ItsmAdapter:
             bench_tools = actions.wrap(bench_tools)
         elif actions is not None and actions.prompt_text():
             note = f"{note}\n\n{actions.prompt_text()}" if note else actions.prompt_text()
+        rules = _work_rules()
+        if rules:
+            note = f"{note}\n\n{rules}" if note else rules
         agent = CugaAgent(
             tool_provider=AppToolsProvider(
                 agent_tools(parts, bench_tools, self.log, turns, live),

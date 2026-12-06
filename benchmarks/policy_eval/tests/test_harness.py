@@ -2225,3 +2225,24 @@ def test_the_scan_reads_tool_calls_and_logs_and_leaves_out_prompts_and_the_codes
     own = "2026-11-05 | INFO | cuga.config:<module>:327 - Models config path: /Users/x/settings.toml\n"
     done = scan_folder(tmp_path, "clean", clean, own)
     assert done.returncode == 0 and "0 hits" in done.stdout
+
+
+def test_eog_work_rules_are_off_by_default_and_come_from_the_file(monkeypatch):
+    """EOG_WORK_RULES=1 appends eog_work_rules.md to the system note; without the value 1 the prompt is unchanged."""
+    from policy_eval.harness.adapters import itsm
+    from policy_eval.harness.adapters.base import with_note
+
+    monkeypatch.delenv("TURN_LOOP", raising=False)
+    for value in (None, "", "0", "true"):
+        monkeypatch.delenv("EOG_WORK_RULES", raising=False)
+        if value is not None:
+            monkeypatch.setenv("EOG_WORK_RULES", value)
+        assert itsm._work_rules() == ""
+    assert (
+        with_note("POLICY", itsm._work_rules()) == "POLICY"
+    )  # a run without the switch has the baseline prompt
+    monkeypatch.setenv("EOG_WORK_RULES", "1")
+    text = itsm._work_rules()
+    assert text == (Path(itsm.__file__).parent / itsm.WORK_RULES_FILE).read_text().strip()
+    assert text.count("\n- ") == 3 and "You are the system" in text
+    assert with_note("POLICY", text) == "POLICY\n\n" + text
