@@ -1,9 +1,8 @@
-"""The runner's defaults are the reference setting, and the default CUGA configuration gives CUGA what the reference
-run gave it.
+"""The runner's defaults are the reference setting (run.sh), and the default CUGA configuration is pinned.
 
-cuga_config.load hashes the TOML and every file its [prompt] appends, so a change to the configuration or to one of
-its paragraphs fails here. The instruction's hash is that of the instruction the reference run recorded in its
-manifest. To measure another setting, pass --cuga-config (and other options) instead of editing the defaults.
+cuga_config.load hashes the TOML and every file its [prompt] appends, so a change to the configuration, to one of its
+paragraphs or to the instruction CUGA receives fails here. To measure another setting, pass --cuga-config (and other
+options) instead of editing the defaults.
 """
 
 import hashlib

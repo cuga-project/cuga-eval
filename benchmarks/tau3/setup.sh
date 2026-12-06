@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the two pinned environments the tau3 adapter runs in; both pins are the reference run's commits.
+# Build the two pinned environments the tau3 adapter runs in.
 # They are separate because tau2 v1.0.1 pins litellm<1.82.7 and CUGA main needs litellm>=1.104.
 #   .deps/tau2-bench   sierra-research/tau2-bench @ v1.0.1, its own uv.lock, extra "knowledge"
 #   .deps/cuga-agent   cuga-project/cuga-agent @ CUGA_REF (main), its own uv.lock
