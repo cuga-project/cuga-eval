@@ -497,6 +497,34 @@ def test_an_unset_policy_date_is_recorded_as_its_default_and_differs_from_a_run_
     )
 
 
+def test_eog_no_tool_search_raises_the_threshold_and_refuses_find_tools_settings(monkeypatch):
+    from policy_eval.envs.compose_env import merge
+    from policy_eval.harness.adapters.itsm import _tool_search_settings
+
+    for name in ("EOG_ALL_TOOLS", "EOG_FC_BIND", "EOG_FT_NAMES", "EOG_FT_COMPACT", "EOG_NO_TOOL_SEARCH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("EOG_NO_TOOL_SEARCH", "0")  # only the value 1 turns the switch on
+    assert _tool_search_settings() == {}
+    monkeypatch.setenv("EOG_NO_TOOL_SEARCH", "1")
+    for value in (None, "0"):  # alone it would change nothing but the arm name, so the run stops
+        monkeypatch.setenv("EOG_ALL_TOOLS", value) if value else monkeypatch.delenv(
+            "EOG_ALL_TOOLS", raising=False
+        )
+        with pytest.raises(RuntimeError, match="needs EOG_ALL_TOOLS=1"):
+            _tool_search_settings()
+    monkeypatch.setenv("EOG_ALL_TOOLS", "1")
+    key = "DYNACONF_ADVANCED_FEATURES__SHORTLISTING_TOOL_THRESHOLD"
+    assert _tool_search_settings() == {key: 120}  # and no find_tools binding setting
+    assert (
+        merge("dsv41flash", "itsm", _tool_search_settings())[0][key] == "120"
+    )  # it reaches the child's env file
+    for name, value in (("EOG_FT_COMPACT", "1"), ("EOG_FT_NAMES", "1"), ("EOG_FC_BIND", "apps")):
+        monkeypatch.setenv(name, value)
+        with pytest.raises(RuntimeError, match=name):
+            _tool_search_settings()
+        monkeypatch.delenv(name)
+
+
 def test_the_checks_an_adapter_builds_itself_report_their_tokens():
     from policy_eval.harness.adapters.automationbench import check_usage
 
@@ -721,7 +749,7 @@ def test_the_short_find_tools_result_is_set_in_this_adapters_env_and_not_in_the_
 def test_eog_tool_search_switches_set_the_cuga_settings_and_none_is_set_without_them(monkeypatch):
     from policy_eval.harness.adapters.itsm import _tool_search_settings
 
-    for name in ("EOG_ALL_TOOLS", "EOG_FC_BIND", "EOG_FT_NAMES", "EOG_FT_COMPACT"):
+    for name in ("EOG_ALL_TOOLS", "EOG_FC_BIND", "EOG_FT_NAMES", "EOG_FT_COMPACT", "EOG_NO_TOOL_SEARCH"):
         monkeypatch.delenv(name, raising=False)
     assert _tool_search_settings() == {}
     monkeypatch.setenv("EOG_FT_COMPACT", "0")  # only the value 1 turns a switch on
