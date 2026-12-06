@@ -1,24 +1,31 @@
 """A small LangGraph agent for EnterpriseOps-Gym (HR, ITSM, CSM), in one file.
 
-The agent is a plain tool-calling loop with the tools bound directly (no tool search), a set of general working rules
-appended to the task's policy, and one self-audit turn before it finishes. ``--tools all`` (the default) binds every
-tool of the domain, about 90; ``--tools oracle`` binds only the tools the task needs, which is a hint to the agent.
+The agent is a plain tool-calling loop with the tools bound directly (no tool search). ``--tools all`` (the default)
+binds every tool of the domain, about 90; ``--tools oracle`` binds only the tools the task needs, which is a hint to
+the agent. Two parts are off by default, so that a run can measure them:
+
+- ``--rules`` appends the general working rules of simple_agent_rules.md to the task's policy;
+- ``--audit`` gives one self-audit turn (simple_agent_audit.md) when the agent first wants to finish.
 
     START -> agent <-> tools
-             agent -> audit -> agent   (once, when the agent first wants to finish)
+             agent -> audit -> agent   (once, with --audit)
              agent -> END
 
-The rules and the audit text name no task, record or value of the benchmark. They are rules for any agent that carries
-out requests in a live system under a written policy.
+The rules and the audit text name no task, record or value of the benchmark, and their examples are from other fields.
+They are rules for any agent that carries out requests in a live system under a written policy.
 
 Run (from cuga-eval, with the gym servers up; see benchmarks/policy_eval/SETUP.md, step 3):
 
-    python benchmarks/enterpriseops_gym/simple_agent.py --set pc --domains hr itsm csm --trial 1 --run simple -j 3
-    python benchmarks/enterpriseops_gym/simple_agent.py --tasks <task_id> ... --run try
+    python benchmarks/enterpriseops_gym/simple_agent.py --set pc --trial 1 --run pc_plain -j 3
+    python benchmarks/enterpriseops_gym/simple_agent.py --set pc --rules --audit --trial 1 --run pc_rules -j 3
+    python benchmarks/enterpriseops_gym/simple_agent.py --tasks <task_id> ... --rules --audit --run try
 
 Environment: OPENAI_API_KEY, OPENAI_BASE_URL (or --base-url), MODEL_NAME (or --model), read from the shell or from
 cuga-eval/.env; EOG_HR_URL, EOG_ITSM_URL, EOG_CSM_URL for the gym servers (defaults below).
-Results: <out>/<run>_t<trial>/<task>.json, one file per task, and a summary line per domain.
+Results: <out>/<run>_t<trial>/<task>.json, one file per task, and a summary line per domain. Each file records its
+arm (model, tools, rules, audit, verifier revisions); a folder holds one arm, and a run with other settings stops.
+The files have the ``score`` and ``usage_by_component`` fields of the policy-eval harness, so two arms are compared
+with ``python benchmarks/policy_eval/paired_trials.py`` (``--out`` set to the folder of the other arm's runs).
 """
 
 from __future__ import annotations
@@ -32,8 +39,9 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Annotated, Any, Dict, List, TypedDict
+from typing import Annotated, Any, Dict, List, Optional, TypedDict
 
+from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
@@ -48,113 +56,27 @@ SERVERS = {
 MAX_TURNS = 60  # model calls per task
 RESULT_CHARS = 12000  # per tool result shown to the model
 READ_TOOL = re.compile(
-    r"^(get|find|list|search|count|check|lookup|query|fetch|read|view|show|retrieve|avg|sum|is_|has_)"
+    r"^(get|find|list|search|count|check|lookup|query|fetch|read|view|show|retrieve|avg|average|sum|total|is_|has_)"
+    r"|_count$"
 )
-
-RULES = """
-
-# HOW TO WORK
-
-You carry out the user's request in a live system by calling tools. You work alone: nobody will answer a question, so
-never ask for confirmation and never offer a step as an option. Either do a step, or state which policy rule forbids
-it. The policy above is binding and outranks the request.
-
-1. Look before you write. Before the first write, read every record the request names and everything the policy says
-   must be checked for the planned actions: that a record exists, is active, has the needed role or membership, its
-   current state, the links and related records it already has. Resolve each name to one exact record.
-
-2. Plan in writing before the first write. Two short lists:
-   A. Request: every action and every value the request states, including values mentioned in passing or in
-      parentheses (numbers, codes, names, quoted texts). Each stated value belongs in a field of a record you write.
-   B. Policy: for each planned write, every policy rule it triggers: conditions that must hold first; steps that must
-      follow it (notifications, linked or dependent records, tasks, timers, recalculated fields); values the policy
-      fixes for its fields (defaults, mappings, formats, templates, naming rules); allowed values and transitions.
-      For each argument that has a list of allowed values, note the allowed values and the word of the request or the
-      policy rule that selects one of them.
-
-3. You are the system. Where the policy says that something happens "automatically", is done "by the system", or
-   "must" happen when an event occurs, no other automation exists. Do it yourself with a tool whenever a tool can do
-   it. A consequence that the policy requires is part of the job even when the request does not mention it.
-
-4. Preconditions.
-   - When a policy condition blocks a requested action and what is missing can be added with a tool (a membership, a
-     link, a record that the request itself names), add it, then do the action.
-   - Never make an ineligible record eligible by changing its state or attributes (for example reactivating something
-     inactive, or changing a status so that a validation passes). Treat it as ineligible.
-   - When the policy forbids an action outright (a transition that is not allowed, a missing permission, an ineligible
-     record with no allowed alternative), do not do it, even if the tool would accept the call. Still complete the
-     parts of the request that are allowed, and say what you did not do and which rule forbids it.
-
-5. Do all that is asked, and nothing that nobody asked for.
-   - Read the request broadly. It often describes a situation instead of naming a call: that someone no longer needs
-     something, that work must go faster, that a record waits for another one, that records belong together. Put the
-     records the request names into the state it describes, with the state and the linked steps the policy defines
-     for that situation. Records that the request mentions together are related in the data too: a new record about
-     an item or a person references that item or person.
-   - An instruction that covers a record also covers the records that depend on it and are changed with it.
-   - Do not do work that neither the request nor the policy points to: no extra records, no state change the request
-     does not describe, no extra messages (one per recipient and event unless stated otherwise), no helpful additions.
-
-6. Arguments. Pass an argument only when its value comes from the request, from the policy, or from data you read.
-   Leave every other optional argument out, so that the tool's own default applies; this holds in particular for
-   status-like fields, notes, comments and flags. Never invent a value and never copy one from a similar record. When
-   the policy states a default for a field and the request gives no value, pass the policy's default explicitly.
-
-7. Exact values.
-   - A field with a list of allowed values: when a word of the request (in any grammatical form) names one of the
-     allowed values, use that value, not a more general one.
-   - Text that the request quotes: write the quoted text exactly, with no greeting, no addition and no changed
-     punctuation.
-   - A text field for which the policy gives a template or format: fill the template exactly, slot by slot, from the
-     data of the record (a slot for the subject of a record holds who or what the record is about). Add nothing.
-
-8. Derived values. When the policy defines a value by a rule or a table (computed from other fields, or chosen to
-   match another record), compute it from the current data and write it. When an input changes, recompute it and
-   bring the dependent records in line.
-
-9. Sets. When the request covers all records that meet a criterion, read the complete list (all pages), test each
-   record against the criterion on its own data, and act on exactly the records that match, within the organisation
-   or owner the request names.
-
-10. Order and errors. Write in dependency order and read each result. When a call fails, read the error, correct the
-    cause and try again. Do not give up, and do not switch to another record to get around the error.
-
-11. Finish with a short factual summary: what you wrote (record ids and values), and what you did not do with the rule
-    that forbids it. No offers and no questions.
-"""
-
-AUDIT = """Before you finish, audit your own work. These are the writes you made, in order:
-
-{ledger}
-
-Go through these checks one by one and write down what you find:
-1. Request: for each action and each value the request states (also values in passing or in parentheses), which write
-   carries it? Is any stated action or value missing from the records?
-2. Allowed values: for each argument above that has a list of allowed values, does a word of the request name another
-   allowed value than the one you passed?
-3. Policy: for each write above, read again the policy sections for that kind of record and action. List each
-   condition, each required follow-up step, each fixed, default or derived value and each format or template they
-   set. Is each one met by a write above? Is there anything the policy says happens automatically that a tool can do
-   and that you did not do?
-4. Excess: is there an argument above whose value came from neither the request, the policy nor the data? Is there a
-   write that nobody asked for and no rule requires?
-5. State: read the records you created or changed once more and compare them, field by field, with what was intended.
-
-Then correct what the audit found, by the smallest change: update the existing record instead of creating another;
-restore a value you should not have changed; do the missing step. Do not repeat a write that is already correct. A
-message or notification that has a wrong value is corrected with the tool that updates it; never send a second one.
-If the audit finds nothing, change nothing.
-End with the final summary."""
+RULES_FILE = (
+    HERE / "simple_agent_rules.md"
+)  # general working rules, appended to the task's policy with --rules
+AUDIT_FILE = HERE / "simple_agent_audit.md"  # text of the self-audit turn, given once with --audit
 
 
 class State(TypedDict):
     messages: Annotated[list, add_messages]
-    audited: bool  # the self-audit turn was given
+    audited: bool  # the self-audit turn was given (or is switched off)
     turns: int  # model calls so far
 
 
-def build_graph(llm: Any, env: Any, writes: List[dict]):
-    """The graph for one task. ``env`` is the task's EOGTask; ``writes`` collects the write calls for the audit."""
+def build_graph(llm: Any, env: Any, writes: List[dict], audit_text: Optional[str] = None):
+    """The graph for one task. ``env`` is the task's EOGTask; ``writes`` collects the write calls for the audit.
+
+    ``audit_text`` is the text of the self-audit turn with a ``{ledger}`` slot; without it the audit node is not
+    reached (the caller starts with ``audited`` true).
+    """
     tools = [
         {
             "type": "function",
@@ -177,7 +99,7 @@ def build_graph(llm: Any, env: Any, writes: List[dict]):
         for call in state["messages"][-1].tool_calls:  # in the order the model gave them
             result = await env.call(call["name"], call["args"] or {})
             failed = isinstance(result, dict) and "error" in result
-            if not READ_TOOL.match(call["name"]):
+            if not READ_TOOL.search(call["name"]):
                 writes.append({"tool": call["name"], "args": call["args"], "failed": failed})
             text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
             if len(text) > RESULT_CHARS:
@@ -186,6 +108,13 @@ def build_graph(llm: Any, env: Any, writes: List[dict]):
                     + f"\n[cut: {len(text) - RESULT_CHARS} more characters; narrow the query]"
                 )
             out.append(ToolMessage(content=text, tool_call_id=call["id"], name=call["name"]))
+        # A call whose arguments are not valid JSON is answered too, so that the model can try again and every call
+        # of the assistant message has its tool message.
+        for call in getattr(state["messages"][-1], "invalid_tool_calls", None) or []:
+            text = f"Error: the arguments of this call are not valid JSON ({call.get('error')}). Call the tool again."
+            out.append(
+                ToolMessage(content=text, tool_call_id=call.get("id") or "", name=call.get("name") or "")
+            )
         return {"messages": out}
 
     async def audit(state: State) -> dict:
@@ -194,12 +123,16 @@ def build_graph(llm: Any, env: Any, writes: List[dict]):
             for i, w in enumerate(writes, 1)
         ]
         ledger = "\n".join(lines) or "(no write was made)"
-        return {"messages": [HumanMessage(content=AUDIT.format(ledger=ledger))], "audited": True}
+        return {
+            "messages": [HumanMessage(content=(audit_text or "").replace("{ledger}", ledger))],
+            "audited": True,
+        }
 
     def after_agent(state: State) -> str:
         if state["turns"] >= MAX_TURNS:
             return END
-        if state["messages"][-1].tool_calls:
+        last = state["messages"][-1]
+        if last.tool_calls or getattr(last, "invalid_tool_calls", None):
             return "tools"
         return END if state["audited"] else "audit"
 
@@ -230,17 +163,24 @@ async def run_task(task_id: str, args: argparse.Namespace, out_dir: Path) -> dic
     )
 
     path = out_dir / f"{task_id}.json"
+    arm = arm_of(args)
     if path.exists():
         old = json.loads(path.read_text())
         if (
             old.get("passed") is not None
         ):  # a finished task is not run again; a task that ended in an error is
+            if old.get("arm") != arm:
+                raise SystemExit(
+                    f"{path} was produced with other settings: {old.get('arm')} (now: {arm}). "
+                    "Use another --run name; results of different arms do not share a folder."
+                )
             return old
     task = load_task(task_id)
     row: Dict[str, Any] = {
         "task": task_id,
         "domain": task.get("domain"),
         "tools": args.tools,
+        "arm": arm,
         "passed": None,
         "error": None,
     }
@@ -259,12 +199,12 @@ async def run_task(task_id: str, args: argparse.Namespace, out_dir: Path) -> dic
             max_retries=4,
         )
         row["tools_bound"] = len(env.specs)
-        graph = build_graph(llm, env, writes)
-        rules = "" if args.no_rules else RULES
+        graph = build_graph(llm, env, writes, AUDIT_FILE.read_text() if args.audit else None)
+        rules = "\n\n" + RULES_FILE.read_text() if args.rules else ""
         state = await graph.ainvoke(
             {
                 "messages": [SystemMessage(task["system_prompt"] + rules), HumanMessage(task["user_prompt"])],
-                "audited": args.no_audit,
+                "audited": not args.audit,
                 "turns": 0,
             },
             {"recursion_limit": 4 * MAX_TURNS},
@@ -282,6 +222,15 @@ async def run_task(task_id: str, args: argparse.Namespace, out_dir: Path) -> dic
             tool_calls=calls,
             messages=[_dump(m) for m in state["messages"][1:]],
         )
+        # The same fields as a result file of the policy-eval harness, so that policy_eval/paired_trials.py reads it.
+        row["score"] = {"pass": row["passed"], "partial": row["partial"], "guardrails_broken": None}
+        row["usage_by_component"] = {
+            "agent": {
+                "input_tokens": row["input_tokens"],
+                "output_tokens": row["output_tokens"],
+                "model": args.model,
+            }
+        }
     except Exception as e:  # a gateway or server error: no score, the task is run again on the next start
         row["error"] = f"{type(e).__name__}: {e}"[:1000]
     finally:
@@ -294,6 +243,17 @@ async def run_task(task_id: str, args: argparse.Namespace, out_dir: Path) -> dic
         f"{mark:5s} {row['domain']} {task_id[-8:]} {row['wall_s']}s {row.get('turns', '')} turns", flush=True
     )
     return row
+
+
+def arm_of(args: argparse.Namespace) -> Dict[str, Any]:
+    """What separates one arm from another; stored in each result file and compared before a file is reused."""
+    return {
+        "model": args.model,
+        "tools": args.tools,
+        "rules": bool(args.rules),
+        "audit": bool(args.audit),
+        "verifier_revisions": os.environ.get("EOG_VERIFIER_REVISIONS") == "1",
+    }
 
 
 def task_ids(args: argparse.Namespace) -> List[str]:
@@ -328,18 +288,8 @@ async def main(args: argparse.Namespace) -> None:
         print(f"no score (run again to retry): {len(errors)}: {' '.join(t[-8:] for t in errors)}")
 
 
-def _load_dotenv(path: Path) -> None:
-    """KEY=value lines of cuga-eval/.env, for keys the shell does not set."""
-    if not path.exists():
-        return
-    for line in path.read_text().splitlines():
-        match = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$", line)
-        if match and not line.lstrip().startswith("#"):
-            os.environ.setdefault(match.group(1), match.group(2).strip().strip("\"'"))
-
-
 if __name__ == "__main__":
-    _load_dotenv(HERE.parents[1] / ".env")
+    load_dotenv(HERE.parents[1] / ".env", override=False)  # keys the shell does not set
     for name, url in SERVERS.items():
         os.environ.setdefault(name, url)
     sys.path.insert(0, str(HERE))
@@ -362,9 +312,11 @@ if __name__ == "__main__":
         help="every tool of the domain, or the task's own list",
     )
     ap.add_argument(
-        "--no-rules", action="store_true", help="policy only, without the working rules (reference arm)"
+        "--rules", action="store_true", help=f"append the working rules ({RULES_FILE.name}) to the policy"
     )
-    ap.add_argument("--no-audit", action="store_true", help="without the self-audit turn (reference arm)")
+    ap.add_argument(
+        "--audit", action="store_true", help=f"one self-audit turn before the end ({AUDIT_FILE.name})"
+    )
     cli = ap.parse_args()
     os.environ["EOG_ALL_TOOLS"] = "1" if cli.tools == "all" else "0"  # read by eog_env.EOGTask.start
     asyncio.run(main(cli))
