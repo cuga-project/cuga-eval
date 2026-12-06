@@ -10,6 +10,8 @@ from cuga_tau3 import comparison as K
 from cuga_tau3 import cuga_config
 from cuga_tau3.quotes import quoted_in
 
+pytestmark = pytest.mark.sanity
+
 PLANS = [
     {"name": "Plan A", "values": {"monthly_fee": 0, "min_deposit": "$1,000", "rate": "1.5%"}},
     {"name": "Plan B", "values": {"monthly_fee": "$5", "min_deposit": 100, "rate": "2.1%"}},

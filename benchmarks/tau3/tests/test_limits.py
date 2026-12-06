@@ -10,6 +10,8 @@ from cuga_tau3 import cuga_config
 from cuga_tau3 import limits as L
 from cuga_tau3.quotes import quoted_in
 
+pytestmark = pytest.mark.sanity
+
 RULE = "at most 2 fee refunds in any 90 days"
 
 

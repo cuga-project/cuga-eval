@@ -1,11 +1,20 @@
 """judge.py: verdict comparison and leaderboard lines (no tau2), and re-grading as the live run grades."""
 
+import importlib.util
+import sys
+from pathlib import Path
 from types import SimpleNamespace as NS
 
-import judge
 import pytest
 
 pytestmark = pytest.mark.sanity
+
+# judge.py is loaded from its file under a name of its own: in a pytest run over the whole repository, m3's evaluator
+# has already imported a module named `judge` of its own, so `import judge` would return that one.
+_spec = importlib.util.spec_from_file_location("tau3_judge", Path(__file__).resolve().parents[1] / "judge.py")
+judge = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = judge
+_spec.loader.exec_module(judge)
 
 
 class _RewardInfo:
