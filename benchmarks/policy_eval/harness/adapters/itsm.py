@@ -45,12 +45,18 @@ def _tool_search_settings() -> Dict[str, Any]:
     EOG_VERIFIER_REVISIONS=1 grades with the corrected checks of tasks/verifier_revisions.json (eog_env.load_task);
     without it the grading is the published one.
     EOG_NO_TOOL_SEARCH=1 (experiment, off by default) keeps find_tools off: it raises ``shortlisting_tool_threshold``
-    above the tool count, so in function calling cuga binds every tool the agent has. With EOG_ALL_TOOLS=1 that is every
-    tool of the domain, visible at each model call. EOG_FC_BIND, EOG_FT_NAMES and EOG_FT_COMPACT are settings of
-    find_tools and stop the run when set with it."""
+    above the tool count, so in function calling cuga binds every tool of the domain at each model call. It needs
+    EOG_ALL_TOOLS=1 and stops the run without it: with the task's selected tools alone (19 at most) find_tools is off
+    already, and the switch would only give the same agent another arm name. EOG_FC_BIND, EOG_FT_NAMES and
+    EOG_FT_COMPACT are settings of find_tools and stop the run when set with it."""
     env = os.environ
     out: Dict[str, Any] = {}
     if env.get("EOG_NO_TOOL_SEARCH") == "1":
+        if env.get("EOG_ALL_TOOLS") != "1":
+            raise RuntimeError(
+                "EOG_NO_TOOL_SEARCH=1 needs EOG_ALL_TOOLS=1: without it the agent has only the task's selected tools, "
+                "find_tools is off already, and the switch changes nothing"
+            )
         clash = [
             n for n in ("EOG_FC_BIND", "EOG_FT_NAMES", "EOG_FT_COMPACT") if env.get(n) not in (None, "", "0")
         ]

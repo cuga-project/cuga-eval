@@ -506,6 +506,12 @@ def test_eog_no_tool_search_raises_the_threshold_and_refuses_find_tools_settings
     monkeypatch.setenv("EOG_NO_TOOL_SEARCH", "0")  # only the value 1 turns the switch on
     assert _tool_search_settings() == {}
     monkeypatch.setenv("EOG_NO_TOOL_SEARCH", "1")
+    for value in (None, "0"):  # alone it would change nothing but the arm name, so the run stops
+        monkeypatch.setenv("EOG_ALL_TOOLS", value) if value else monkeypatch.delenv(
+            "EOG_ALL_TOOLS", raising=False
+        )
+        with pytest.raises(RuntimeError, match="needs EOG_ALL_TOOLS=1"):
+            _tool_search_settings()
     monkeypatch.setenv("EOG_ALL_TOOLS", "1")
     key = "DYNACONF_ADVANCED_FEATURES__SHORTLISTING_TOOL_THRESHOLD"
     assert _tool_search_settings() == {key: 120}  # and no find_tools binding setting
