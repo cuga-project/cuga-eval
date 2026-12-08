@@ -102,10 +102,10 @@ def test_the_leaderboard_block_names_the_agent_setup_retries_and_failed_turns(tm
     )
     (tmp_path / "console.log").write_text(
         "starting\n"
-        "  Retry 1/3 for task task_007: RuntimeError: worker error\n"
-        "  Retry 2/3 for task task_007: RuntimeError: worker error\n"
-        "Retry 1/3 for task task_009: TimeoutError: no event\n"
-        "a line that mentions Retry 1/3 for task task_010: but does not start with it\n"
+        "  Retry 1/3 for task t7: RuntimeError: worker error\n"
+        "  Retry 2/3 for task t7: RuntimeError: worker error\n"
+        "Retry 1/3 for task t9: TimeoutError: no event\n"
+        "a line that mentions Retry 1/3 for task t10: but does not start with it\n"
     )
     logs = tmp_path / "cuga_logs"
     logs.mkdir()
@@ -116,7 +116,7 @@ def test_the_leaderboard_block_names_the_agent_setup_retries_and_failed_turns(tm
         "agent configuration cuga_config.toml (sha abcdef012345): adapter features calculator, check_limit; "
         "instruction paragraphs instructions/a.md, instructions/b.md"
     )
-    assert events == {"retried_attempts": ["task_007", "task_007", "task_009"], "failed_turns_replied": 1}
+    assert events == {"retried_attempts": ["t7", "t7", "t9"], "failed_turns_replied": 1}
     view = {
         "domain": "banking_knowledge",
         "entry": {"pass_1": 50.0},
@@ -130,7 +130,7 @@ def test_the_leaderboard_block_names_the_agent_setup_retries_and_failed_turns(tm
     text = judge.render_leaderboard(view, "r", setup=setup, events=events)
     assert setup in text
     assert (
-        "tau2 ran 3 simulation attempt(s) again after an exception (tasks task_007, task_009); 1 CUGA turn(s) "
+        "tau2 ran 3 simulation attempt(s) again after an exception (tasks t7, t9); 1 CUGA turn(s) "
         "failed and went to the customer as CUGA's reply (graded)"
     ) in text
     assert (
