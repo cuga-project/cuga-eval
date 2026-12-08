@@ -1,0 +1,16 @@
+# The CUGA configuration of a τ³ run (run_tau3.py --cuga-config; this file is the default).
+# Read by cuga_tau3/cuga_config.py. Settings a faithful run needs are fixed by the harness (relay_agent.HARNESS_ENV).
+
+[sdk]  # CugaAgent(...) arguments; the tools and the policy come from tau2
+execution_mode = "function_calling"  # the model emits native tool calls
+enable_knowledge = false             # the knowledge base is reached through tau2's own search tools
+enable_skills = false
+
+[prompt]  # paragraphs put after the agent instruction (cuga_tau3/worker.py AGENT_INSTRUCTION), in this order
+append_file = ["instructions/calculate.md", "instructions/decision_tools.md"]
+
+# The adapter's features, each run in the CUGA worker; a feature without its table is off.
+[adapter.calculator]          # local tool calculate: exact arithmetic and day counts
+[adapter.compare_options]     # local tool compare_options: options checked against requirements, ranked by a goal
+[adapter.check_limit]         # local tool check_limit: a counted limit or a waiting period, checked exactly
+[adapter.omit_optional_text]  # calls leave out optional free-text arguments, so the tool's default applies
