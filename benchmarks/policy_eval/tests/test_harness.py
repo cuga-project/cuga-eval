@@ -2225,3 +2225,61 @@ def test_the_scan_reads_tool_calls_and_logs_and_leaves_out_prompts_and_the_codes
     own = "2026-11-05 | INFO | cuga.config:<module>:327 - Models config path: /Users/x/settings.toml\n"
     done = scan_folder(tmp_path, "clean", clean, own)
     assert done.returncode == 0 and "0 hits" in done.stdout
+
+
+# -- policy checks that could not be made ---------------------------------------------------------------------------------
+
+
+def _audit_parts(*lines):
+    return type("Parts", (), {"audit": type("Audit", (), {"lines": [dict(x) for x in lines]})()})()
+
+
+FAILED_CALL = {"component": "verifier", "rule_id": "model_call", "verdict": "error"}
+
+
+def test_a_check_that_could_not_be_made_is_counted_by_component_and_kind_and_a_verdict_is_not():
+    parts = _audit_parts(
+        FAILED_CALL,
+        FAILED_CALL,
+        {"component": "gate", "rule_id": "hook_failed", "verdict": "error"},
+        {
+            "component": "rules",
+            "rule_id": "verifier",
+            "verdict": "error",
+        },  # the component's note on the same failure
+        {"component": "rules", "rule_id": "r_1", "verdict": "deny"},
+        {"component": "verifier", "rule_id": "model_call", "verdict": "allow"},
+    )
+    assert hr.failed_checks(parts) == {"gate.hook_failed": 1, "verifier.model_call": 2}
+    assert hr.failed_checks_text(hr.failed_checks(parts)) == "gate.hook_failed 1, verifier.model_call 2"
+
+
+def test_no_failed_check_without_an_audit_and_a_result_keeps_the_count_or_has_none_in_an_old_file(tmp_path):
+    assert hr.failed_checks(type("Parts", (), {"audit": None})()) == {}
+    assert hr.failed_checks(type("Parts", (), {})()) == {}
+    result = Result(benchmark="itsm", task="t1", failed_checks={"verifier.model_call": 3})
+    result.write(tmp_path / "t1.json")
+    data = json.loads((tmp_path / "t1.json").read_text())
+    assert Result.from_dict(data).failed_checks == {"verifier.model_call": 3}
+    del data["failed_checks"]  # a file from before the field
+    assert Result.from_dict(data).failed_checks == {}
+
+
+def test_the_report_says_in_how_many_results_a_policy_check_could_not_be_made_and_keeps_the_score(tmp_path):
+    for task, failed in (("t1", {"verifier.model_call": 3}), ("t2", {"verifier.model_call": 2}), ("t3", {})):
+        folder = tmp_path / "fc_A_t1"
+        folder.mkdir(parents=True, exist_ok=True)
+        Result(
+            benchmark="automationbench",
+            task=task,
+            run="fc_A_t1",
+            score=Score(1.0, 1.0, True, 0),
+            failed_checks=failed,
+        ).write(folder / f"{task}.json")
+    write_result(tmp_path, "fc_B_t1", "t1", 1.0, True, 0)
+    arm = rp.summarize("fc_A", rp.load_arm("fc_A", roots=[tmp_path], tau2_root=tmp_path / "none"))
+    assert arm.checks_failed == 2 and arm.failed_checks == {"verifier.model_call": 5}
+    assert arm.results == 3 and arm.mean == 1.0  # the results count as before
+    text = rp.render(["fc_A", "fc_B"], roots=[tmp_path], tau2_root=tmp_path / "none")
+    assert "fc_A: in 2 of 3 graded results a policy check could not be made (verifier.model_call 5)" in text
+    assert "fc_B: in" not in text

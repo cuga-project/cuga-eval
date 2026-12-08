@@ -103,6 +103,9 @@ class Result:
     wall_s: Optional[float] = None
     error: Optional[str] = None
     trajectory: Optional[str] = None
+    # Policy checks that could not be made, "<component>.<what failed>" -> count (run.failed_checks). The component went
+    # on without them, so the score stands, but the run did not measure the profile as written. Old files do not have it.
+    failed_checks: Dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         out = {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}
