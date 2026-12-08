@@ -62,8 +62,9 @@ COMPARE_TOOL_DESCRIPTION = (
     "documents for this customer) as a field, an operator and a value, with the exact words it comes from. Give "
     "the goal (what makes one option better for the customer) as fields to prefer higher or lower, most important "
     "first, with the customer's words. Work out combined values (for example a total over a period) with "
-    "calculate first. Numbers may be written 1500, $1,500 or 4.5% (read as 4.5); dates as 'YYYY-MM-DD' or "
-    "'MM/DD/YYYY'. It answers which options meet every requirement and the best of them by the goal, and for "
+    "calculate first. Numbers may be written 1500, $1,500 or 4.5% (read as 0.045, as calculate reads it); dates "
+    "as 'YYYY-MM-DD' or 'MM/DD/YYYY'. It answers which options meet every requirement and the best of them by "
+    "the goal, and for "
     "every other option the requirement it fails or the value it lacks. It only compares: it reads and changes "
     'no data. Example: options [{"name": "Plan A", "values": {"monthly_fee": 0, "rate": "1.5%"}}, {"name": '
     '"Plan B", "values": {"monthly_fee": 5, "rate": "2.1%"}}], requirements [{"field": "monthly_fee", "op": '
@@ -159,8 +160,9 @@ class InputError(ValueError):
 
 # ---------------------------------------------------------------- values
 
-# A plain number: optional sign, optional $, digits with optional thousands commas and decimals, optional %.
-_NUMBER = re.compile(r"(-)?\$? ?(-)?((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+) ?%?")
+# A plain number: optional sign, optional $, digits with optional thousands commas and decimals, optional % (x% is
+# x/100, as the calculate tool reads it, so a rate worked out there compares with a rate copied from a document).
+_NUMBER = re.compile(r"(-)?\$? ?(-)?((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+) ?(%)?")
 _ISO_DATE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})")
 _US_DATE = re.compile(r"([0-9]{2})/([0-9]{2})/([0-9]{4})")
 _BOOLEANS = {"true": True, "yes": True, "false": False, "no": False}
@@ -205,7 +207,8 @@ def read_value(raw: Any) -> Value:
     m = _NUMBER.fullmatch(text)
     if m:
         sign = "-" if (m.group(1) or m.group(2)) else ""
-        return Value("number", Decimal(sign + m.group(3).replace(",", "")), text)
+        number = Decimal(sign + m.group(3).replace(",", ""))
+        return Value("number", number / 100 if m.group(4) else number, text)
     day = _date(text)
     if day is not None:
         return Value("date", day, text)
@@ -230,6 +233,10 @@ def compare(op: str, left: Value, right: Value | list[Value]) -> bool | str:
     if op in ("in", "not in"):
         items = right if isinstance(right, list) else [right]
         found = any(_equal(left, item) is True for item in items)
+        if not found:  # an item of another kind can match nothing: the answer is not known, as for ==
+            mismatch = next((why for item in items if isinstance(why := _equal(left, item), str)), None)
+            if mismatch is not None:
+                return mismatch
         return found if op == "in" else not found
     if not isinstance(right, Value):
         return f"{op} needs one value, not a list"

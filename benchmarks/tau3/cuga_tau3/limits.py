@@ -15,12 +15,19 @@ The model gives:
 * now, the current date or date-time, when a window or a wait applies.
 
 Code counts:
-* the given events inside the window. Events outside it are listed and not counted. An undated event while a window
-  applies makes the count a range, and an act whose verdict differs across the range is "not decided" (the unknown
-  path);
+* the given events inside the window: the N days (or months) that end now, an event exactly N days before now not
+  included. With dates and times on both sides the window is exact; with dates only it is N calendar dates ending
+  with now's date. Events outside it are listed and not counted. An undated event while a window applies makes the
+  count a range, and so does an event on the window's first or last day when only one of the event and now has a
+  time of day; an act whose verdict differs across the range is "not decided" (the unknown path);
 * this conversation's accepted calls of the named tools (the worker passes the calls it relayed to tau2; a rejected
   call is not counted);
 * each new act in turn, with the new acts before it counting as earlier events.
+
+A wait is exact when the start and now both have a time of day, and counts calendar days when both are dates only.
+When only one has a time, the wait is decided only if every time of day the other could have gives the same answer;
+otherwise it is "not decided". A rule with a count and a wait gets one final verdict per act: allowed only when both
+allow it.
 
 The tool never reads or changes data: no knowledge base, no records, no tau2 call. It decides no meaning. The model
 maps the rule's words to an operator, a number and a window, and decides which events are of the counted kind
@@ -34,7 +41,7 @@ import json
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -52,9 +59,10 @@ _SHOWN_PER_LIST = 10
 
 LIMIT_TOOL_DESCRIPTION = (
     "Check a counted limit or a waiting period exactly, before you act. Use it before any write, offer or promise "
-    "that a rule limits by how many earlier events there are (for example: at most 3 per year; no more than 2 open "
-    "at one time; only after the customer has asked 4 times) or by a waiting period (for example: only 30 days "
-    "after opening). Give the rule's exact words, and the rule as a count condition, a wait, or both. Count "
+    "that a rule limits by how many earlier events there are (for example: at most 4 guest passes per month; no "
+    "more than 3 bookings open at one time; only after the member has attended 10 classes) or by a waiting period "
+    "(for example: only 14 days after joining). Give the rule's exact words, and the rule as a count condition, a "
+    "wait, or both; with both, an act is allowed only when both allow it. Count "
     "condition: the condition the number of EARLIER events must meet for one more act to be allowed (op and value), "
     "and the window before now in which events count, if the rule has one. Earlier events are: the events you list "
     "from the records or the conversation (with their dates when there is a window); this conversation's accepted "
@@ -420,6 +428,43 @@ def _matches(own: Own, tool: str, args: dict[str, Any]) -> bool:
 # ---------------------------------------------------------------- the check
 
 
+def _place(when: When, now: When, cut: date) -> str:
+    """Where an event falls against a window that ends now and starts after ``cut`` (the same time of day as now, or
+    the end of that day for dates): "in", "before", "after", or "unsure" when only one of the two has a time of day
+    and the event is on the window's first or last day."""
+    if when.at is not None and now.at is not None:
+        start = datetime.combine(cut, now.at.time())
+        return "after" if when.at > now.at else "before" if when.at <= start else "in"
+    if when.day > now.day:
+        return "after"
+    if when.day < cut:
+        return "before"
+    if when.at is None and now.at is None:  # dates only: the N dates ending with now's date
+        return "before" if when.day == cut else "in"
+    return "unsure" if when.day in (cut, now.day) else "in"
+
+
+def _both(count_verdict: str, wait_verdict: str) -> str:
+    """One verdict from the count's and the wait's: allowed only when both allow the act."""
+    parts = (count_verdict, wait_verdict)
+    return "not allowed" if "not allowed" in parts else "not decided" if "not decided" in parts else "allowed"
+
+
+def _tally(verdicts: list[str]) -> str:
+    """'Allowed: 1 of 2 (1); not allowed: 2.' for the verdicts of the new acts, in order."""
+    groups = {
+        kind: [str(i + 1) for i, v in enumerate(verdicts) if v == kind]
+        for kind in ("allowed", "not allowed", "not decided")
+    }
+    return (
+        f"Allowed: {len(groups['allowed'])} of {len(verdicts)}"
+        + (f" ({', '.join(groups['allowed'])})" if groups["allowed"] else "")
+        + (f"; not allowed: {', '.join(groups['not allowed'])}" if groups["not allowed"] else "")
+        + (f"; not decided: {', '.join(groups['not decided'])}" if groups["not decided"] else "")
+        + "."
+    )
+
+
 def _holds(op: str, n: int, value: int) -> bool:
     return {"<=": n <= value, "<": n < value, ">=": n >= value, ">": n > value, "==": n == value}[op]
 
@@ -430,13 +475,16 @@ def _listed(items: list[str]) -> str:
     return "; ".join(shown) + (f"; and {more} more" if more > 0 else "")
 
 
+def _midnight(day: date) -> datetime:
+    return datetime.combine(day, time.min)
+
+
 def _wait_lines(wait: Wait, now: When) -> tuple[list[str], str]:
     """(answer lines, verdict: allowed, not allowed or not decided)."""
     amount = _plural(wait.days, "day") if wait.days is not None else _plural(wait.hours, "hour")
+    need = timedelta(days=float(wait.days)) if wait.days is not None else timedelta(hours=float(wait.hours))
+    days = (now.day - wait.since.day).days
     if wait.since.at is not None and now.at is not None:
-        need = (
-            timedelta(days=float(wait.days)) if wait.days is not None else timedelta(hours=float(wait.hours))
-        )
         passed = now.at - wait.since.at
         ok = passed >= need
         hours = Decimal(int(passed.total_seconds())) / 3600
@@ -444,8 +492,34 @@ def _wait_lines(wait: Wait, now: When) -> tuple[list[str], str]:
         text = f"{hours.quantize(Decimal('0.1'))} hours have passed"
         verdict = "allowed" if ok else "not allowed"
         tail = "allowed now" if ok else f"not allowed yet; allowed from {when}"
+    elif wait.since.at is not None or now.at is not None:
+        # One of the two has a time of day: the other could be any time on its date. Decided only when every such
+        # time gives the same answer.
+        if (
+            wait.since.at is not None
+        ):  # now is a date: from its first moment up to (not including) the next day's
+            low, high = (
+                _midnight(now.day) - wait.since.at,
+                _midnight(now.day + timedelta(days=1)) - wait.since.at,
+            )
+            ok, not_ok = low >= need, high <= need
+            first = (wait.since.at + need).strftime("%Y-%m-%d %H:%M")
+            text = f"{_plural(days, 'day')} on the calendar (the start has a time of day, now has none)"
+        else:  # the start is a date: from its first moment up to (not including) the next day's
+            low, high = (
+                now.at - _midnight(wait.since.day + timedelta(days=1)),
+                now.at - _midnight(wait.since.day),
+            )
+            ok, not_ok = low >= need, high < need
+            first = (_midnight(wait.since.day) + need).strftime("%Y-%m-%d %H:%M")
+            text = f"{_plural(days, 'day')} on the calendar (now has a time of day, the start has none)"
+        if ok:
+            verdict, tail = "allowed", "allowed now"
+        elif not_ok:
+            verdict, tail = "not allowed", f"not allowed yet; not before {first}"
+        else:
+            verdict, tail = "not decided", "not decided: the times of day decide; give both as date-times"
     else:
-        days = (now.day - wait.since.day).days
         text = f"{_plural(days, 'day')} on the calendar (dates without times)"
         if wait.days is not None:  # whole calendar days
             ok = Decimal(days) >= wait.days
@@ -501,27 +575,39 @@ def run(
     summary: list[str] = []
     if cond is not None:
         cut = None
+        window = ""
         if windowed:
             cut = (
                 when_now.day - timedelta(days=cond.window_days)
                 if cond.window_days
                 else months_before(when_now.day, cond.window_months)
             )
-        window = f", counting events dated {cut.isoformat()} to {when_now.day.isoformat()}" if cut else ""
+            if when_now.at is not None:
+                window = (
+                    f", counting events after {datetime.combine(cut, when_now.at.time()):%Y-%m-%d %H:%M} up to "
+                    f"now ({when_now.at:%Y-%m-%d %H:%M})"
+                )
+            else:
+                window = f", counting events dated {(cut + timedelta(days=1)).isoformat()} to {when_now.day.isoformat()}"
         lines.append(
             f'Rule ("{words}"): one more act is allowed when the number of earlier events is {cond.op} '
             f"{cond.value}{window}."
         )
-        counted, outside, undated = [], [], []
+        counted, outside, undated, unsure = [], [], [], []
         for e in evs:
             if cut is None:
                 counted.append(e.what + (f" ({e.when.shown})" if e.when else ""))
-            elif e.when is None:
+                continue
+            if e.when is None:
                 undated.append(e.what)
-            elif e.when.day > when_now.day:
+                continue
+            place = _place(e.when, when_now, cut)
+            if place == "after":
                 outside.append(f"{e.what} ({e.when.shown}, after now)")
-            elif e.when.day < cut:
+            elif place == "before":
                 outside.append(f"{e.what} ({e.when.shown}, before the window)")
+            elif place == "unsure":
+                unsure.append(f"{e.what} ({e.when.shown})")
             else:
                 counted.append(f"{e.what} ({e.when.shown})")
         mine = relayed_calls(calls)
@@ -541,7 +627,7 @@ def run(
             own_lines.append(f"- accepted calls of {own.tool}{where} in this conversation: {accepted}{note}")
             own_total += accepted
         base = len(counted) + own_total
-        spread = len(undated)
+        spread = len(undated) + len(unsure)
         range_text = f"{base} to {base + spread}" if spread else f"{base}"
         lines.append(f"Earlier events: {range_text}.")
         if evs:
@@ -554,14 +640,27 @@ def run(
             lines.append(
                 f"- given without a date, so the count is a range: {len(undated)} ({_listed(undated)})"
             )
+        if unsure:
+            lines.append(
+                "- given on the window's first or last day, where the time of day decides (only one of the event "
+                f"and now has one), so the count is a range: {len(unsure)} ({_listed(unsure)})"
+            )
         lines += own_lines
+
+        give = (
+            "the missing dates and times of day"
+            if undated and unsure
+            else "the times of day"
+            if unsure
+            else "the missing dates"
+        )
 
         def verdict(i: int) -> tuple[str, str]:
             low, high = base + i, base + spread + i
             a, b = _holds(cond.op, low, cond.value), _holds(cond.op, high, cond.value)
             n = f"{low}" if low == high else f"{low} to {high}"
             if a != b:
-                return "not decided", f"{n} earlier → not decided: give the missing dates"
+                return "not decided", f"{n} earlier → not decided: give {give}"
             check = f"{n} {cond.op} {cond.value} {'holds' if a else 'fails'}"
             return (
                 "allowed" if a else "not allowed"
@@ -569,19 +668,11 @@ def run(
 
         if acts:
             lines.append("New acts, in your order (each counts as an earlier event for the acts after it):")
-            groups: dict[str, list[str]] = {"allowed": [], "not allowed": [], "not decided": []}
             for i, act in enumerate(acts):
                 v, text = verdict(i)
                 verdicts.append(v)
-                groups[v].append(str(i + 1))
                 lines.append(f"{i + 1}. {act}: {text}.")
-            lines.append(
-                f"Allowed: {len(groups['allowed'])} of {len(acts)}"
-                + (f" ({', '.join(groups['allowed'])})" if groups["allowed"] else "")
-                + (f"; not allowed: {', '.join(groups['not allowed'])}" if groups["not allowed"] else "")
-                + (f"; not decided: {', '.join(groups['not decided'])}" if groups["not decided"] else "")
-                + "."
-            )
+            lines.append(_tally(verdicts))
         else:
             v, text = verdict(0)
             verdicts.append(v)
@@ -599,7 +690,9 @@ def run(
             f"count {cond.op} {cond.value}"
             + (f" in {cond.window_days} days" if cond.window_days else "")
             + (f" in {cond.window_months} months" if cond.window_months else "")
-            + f": {range_text} earlier ({len(counted)} given, {own_total} own calls, {spread} undated), "
+            + f": {range_text} earlier ({len(counted)} given, {own_total} own calls, {len(undated)} undated"
+            + (f", {len(unsure)} on a boundary day" if unsure else "")
+            + "), "
             + f"{max(1, len(acts))} act(s): {verdicts.count('allowed')} allowed, "
             + f"{verdicts.count('not allowed')} not allowed, {verdicts.count('not decided')} not decided"
         )
@@ -611,6 +704,14 @@ def run(
         wait_lines, v = _wait_lines(wt, when_now)
         lines += wait_lines
         summary.append(f"wait: {v}")
+        if cond is not None:  # one verdict per act: allowed only when the count and the wait both allow it
+            finals = [_both(count_verdict, v) for count_verdict in verdicts]
+            head = "Final, with the count and the wait together (an act is allowed only when both allow it): "
+            lines.append(head + (_tally(finals) if acts else f"one more act now is {finals[0]}."))
+            summary.append(
+                f"final: {finals.count('allowed')} allowed, {finals.count('not allowed')} not allowed, "
+                f"{finals.count('not decided')} not decided"
+            )
 
     missing = []
     if said is not None:

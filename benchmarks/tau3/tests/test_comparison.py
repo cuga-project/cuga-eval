@@ -26,7 +26,7 @@ def run(options=PLANS, requirements=None, goal=None, said=None):
 
 def test_values_are_read_exactly():
     assert K.read_value("$1,250.50").data == K.read_value(1250.5).data
-    assert K.read_value("4.5%").data == K.read_value(4.5).data  # read as written
+    assert K.read_value("4.5%").data == K.read_value(0.045).data  # x% is x/100, as calculate reads it
     assert K.read_value("-$20").data == K.read_value(-20).data
     assert K.read_value("$-20").data == K.read_value("-20").data
     assert K.read_value(".5").data == K.read_value(0.5).data
@@ -43,7 +43,8 @@ def test_values_are_read_exactly():
     assert K.read_value("12 months").kind == "text"  # not a plain number: no guessing
     assert K.read_value("1,50").kind == "text"  # a comma that is not a thousands separator
     assert K.read_value("1 500").kind == "text"  # digits are never joined across a space
-    assert K.read_value("$ 1,500").data == K.read_value("1500 %").data == K.read_value(1500).data
+    assert K.read_value("$ 1,500").data == K.read_value(1500).data
+    assert K.read_value("1500 %").data == K.read_value(15).data
     for bad in ([1, 2], {"a": 1}, float("nan")):
         with pytest.raises(K.InputError):
             K.read_value(bad)
@@ -61,6 +62,38 @@ def test_compare_numbers_dates_text_and_lists():
     assert "cannot be ordered" in K.compare(">=", v("Gold"), v("Silver"))
     assert "cannot be ordered" in K.compare("<=", v(5), v("2025-01-01"))
     assert "not the same kind" in K.compare("==", v(5), v("five"))
+
+
+def test_a_rate_from_calculate_compares_with_a_rate_written_with_percent():
+    """calculate answers 4.25% as 0.0425; compare_options reads '4.5%' as 0.045, so the two compare as rates."""
+    from cuga_tau3 import calculator
+
+    answer = calculator.evaluate_many("4.25%")
+    assert answer == "= 0.0425"
+    worked_out = answer.removeprefix("= ")  # the result the agent passes on unchanged
+    assert K.compare("<", K.read_value(worked_out), K.read_value("4.5%")) is True
+    answer, _ = run(
+        options=[
+            {"name": "Plan E", "values": {"rate": worked_out}},
+            {"name": "Plan F", "values": {"rate": "4.5%"}},
+        ],
+        goal=[{"field": "rate", "prefer": "higher"}],
+    )
+    assert "Best by the goal: Plan F (rate 4.5%); next: Plan E (rate 0.0425)." in answer
+
+
+def test_in_and_not_in_with_values_of_another_kind_are_not_decided():
+    v = K.read_value
+    # a number against a list of words: no item can match, so neither answer is known (as for ==)
+    for op in ("in", "not in"):
+        assert "not the same kind" in K.compare(op, v(1), [v("gold"), v("silver")])
+    assert K.compare("in", v("gold"), [v("gold"), v(1)]) is True  # a match decides
+    assert K.compare("not in", v("bronze"), [v("gold"), v("silver")]) is True  # same kind, no match
+    answer, _ = run(
+        options=[{"name": "Plan G", "values": {"tier": 1}}, {"name": "Plan H", "values": {"tier": "silver"}}],
+        requirements=[{"field": "tier", "op": "not in", "value": ["gold"]}],
+    )
+    assert "Plan G" in answer.split("Not decided")[1] and "Meet every requirement (1): Plan H" in answer
 
 
 def test_meets_every_requirement_and_best_by_the_goal():

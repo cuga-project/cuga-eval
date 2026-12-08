@@ -40,7 +40,7 @@ def test_count_in_a_window_with_new_acts_in_order():
         events=[{"what": "refund R1", "date": "2025-01-20"}, {"what": "refund R2", "date": "2024-09-01"}],
         new_acts=["March fee", "April fee"],
     )
-    assert "counting events dated 2024-12-01 to 2025-03-01" in answer
+    assert "counting events dated 2024-12-02 to 2025-03-01" in answer  # 90 dates ending with now's
     assert "Earlier events: 1." in answer
     assert "outside the window, not counted: 1 (refund R2 (2024-09-01, before the window))" in answer
     assert "1. March fee: 1 earlier → 1 < 2 holds → allowed." in answer
@@ -70,12 +70,12 @@ def test_months_window_and_events_after_now():
         now="2025-06-15",
         count={"op": "<", "value": 2, "window_months": 12},
         events=[
-            {"what": "a", "date": "06/15/2024"},  # on the window's first day: counted
-            {"what": "b", "date": "06/14/2024"},  # the day before: not counted
+            {"what": "a", "date": "06/16/2024"},  # on the window's first day: counted
+            {"what": "b", "date": "06/15/2024"},  # exactly 12 months before now: not counted
             {"what": "c", "date": "2025-07-01"},  # after now: not counted
         ],
     )
-    assert "counting events dated 2024-06-15 to 2025-06-15" in answer
+    assert "counting events dated 2024-06-16 to 2025-06-15" in answer
     assert "Earlier events: 1." in answer and "c (2025-07-01, after now)" in answer
     assert "One more act now: 1 earlier → 1 < 2 holds → allowed." in answer
 
@@ -167,12 +167,12 @@ def test_where_values_match_numbers_and_text_loosely_but_exactly():
 
 def test_thresholds_say_how_many_more_events_are_needed():
     answer = answer_of(
-        rule_words="you may hand over after the customer asks 4 times",
+        rule_words="a free class only after the member has attended 4 classes",
         count={"op": ">=", "value": 4},
-        events=["first ask", "second ask", "third ask"],
-        new_acts=["hand over"],
+        events=["first class", "second class", "third class"],
+        new_acts=["free class"],
     )
-    assert "1. hand over: 3 earlier → 3 >= 4 fails → not allowed." in answer
+    assert "1. free class: 3 earlier → 3 >= 4 fails → not allowed." in answer
     assert "An act is allowed once 1 more event of the counted kind has happened." in answer
 
 
@@ -182,7 +182,8 @@ def test_waits_on_dates_and_on_date_times():
         rule_words=rule, wait={"since": "2025-03-01", "hours": 48}, now="2025-03-01 10:00:00"
     )
     assert (
-        "0 days on the calendar (dates without times) → not allowed yet; not before 2025-03-03." in same_day
+        "0 days on the calendar (now has a time of day, the start has none) → not allowed yet; not before "
+        "2025-03-03 00:00." in same_day
     )
     two_days = answer_of(rule_words=rule, wait={"since": "2025-03-01", "hours": 48}, now="2025-03-03")
     assert "not decided: the times of day decide" in two_days
@@ -202,6 +203,74 @@ def test_waits_on_dates_and_on_date_times():
     assert "allowed now" in days
 
 
+def test_a_wait_with_a_time_on_one_side_only_is_decided_only_when_every_time_agrees():
+    rule = "a guest pass only one day after the last one"
+    # the start has a time and now is a date: now could be any time on 03-02, before or after 20:00
+    unsure = answer_of(rule_words=rule, wait={"since": "2025-03-01 20:00", "days": 1}, now="2025-03-02")
+    assert "(the start has a time of day, now has none) → not decided: the times of day decide" in unsure
+    # the same start with now as a date-time is exact
+    exact = answer_of(rule_words=rule, wait={"since": "2025-03-01 20:00", "days": 1}, now="2025-03-02 01:00")
+    assert "5.0 hours have passed → not allowed yet; allowed from 2025-03-02 20:00." in exact
+    # every time on 03-04 is more than one day after the start
+    later = answer_of(rule_words=rule, wait={"since": "2025-03-01 20:00", "days": 1}, now="2025-03-04")
+    assert "→ allowed now." in later
+    # every time on 03-01 is less than one day after the start
+    early = answer_of(rule_words=rule, wait={"since": "2025-03-01 20:00", "days": 1}, now="2025-03-01")
+    assert "→ not allowed yet; not before 2025-03-02 20:00." in early
+
+
+def test_a_window_with_times_is_exact_and_one_with_dates_is_n_dates():
+    rule = "at most 1 booking change in any 7 days"
+    # both sides have times: an event later on now's day is after now, not an earlier event
+    answer = answer_of(
+        rule_words=rule,
+        now="2025-03-08 09:00",
+        count={"op": "<", "value": 1, "window_days": 7},
+        events=[
+            {"what": "later today", "date": "2025-03-08 18:00"},
+            {"what": "a week ago, just inside", "date": "2025-03-01 09:30"},
+            {"what": "a week ago, just outside", "date": "2025-03-01 09:00"},
+        ],
+    )
+    assert "counting events after 2025-03-01 09:00 up to now (2025-03-08 09:00)" in answer
+    assert "later today (2025-03-08 18:00, after now)" in answer
+    assert "a week ago, just outside (2025-03-01 09:00, before the window)" in answer
+    assert "Earlier events: 1." in answer
+    # dates only: a 7-day window is the 7 dates ending with now's date
+    answer = answer_of(
+        rule_words=rule,
+        now="2025-03-08",
+        count={"op": "<", "value": 9, "window_days": 7},
+        events=[{"what": d, "date": d} for d in ("2025-03-01", "2025-03-02", "2025-03-08", "2025-03-09")],
+    )
+    assert "counting events dated 2025-03-02 to 2025-03-08" in answer
+    assert "given and counted: 2 (2025-03-02 (2025-03-02); 2025-03-08 (2025-03-08))" in answer
+
+
+def test_an_event_on_a_boundary_day_with_a_time_on_one_side_only_makes_a_range():
+    answer, summary = L.run(
+        rule_words="at most 1 booking change in any 7 days",
+        now="2025-03-08",  # a date: the event's time cannot be compared with it
+        count={"op": "<", "value": 1, "window_days": 7},
+        events=[
+            {"what": "change", "date": "2025-03-08 18:00"},
+            {"what": "old change", "date": "2025-03-05 10:00"},
+        ],
+    )
+    assert "Earlier events: 1 to 2." in answer
+    assert (
+        "first or last day, where the time of day decides" in answer and "change (2025-03-08 18:00)" in answer
+    )
+    assert "→ not allowed" in answer  # 1 or 2 earlier: < 1 fails either way
+    answer = answer_of(
+        rule_words="at most 1 booking change in any 7 days",
+        now="2025-03-08",
+        count={"op": "<", "value": 1, "window_days": 7},
+        events=[{"what": "change", "date": "2025-03-08 18:00"}],
+    )
+    assert "0 to 1 earlier → not decided: give the times of day." in answer
+
+
 def test_count_and_wait_together_and_unused_inputs_are_named():
     answer, summary = L.run(
         rule_words=RULE,
@@ -211,6 +280,33 @@ def test_count_and_wait_together_and_unused_inputs_are_named():
     )
     assert "One more act now: 0 earlier" in answer and "Wait: 7 days since 2025-02-20" in answer
     assert "wait: allowed" in summary
+    assert answer.endswith("(an act is allowed only when both allow it): one more act now is allowed.")
+    assert "final: 1 allowed" in summary
+
+
+def test_one_final_verdict_allows_an_act_only_when_count_and_wait_both_allow_it():
+    answer, summary = L.run(
+        rule_words="at most 2 guest passes, and only 7 days after joining",
+        now="2025-03-01",
+        count={"op": "<", "value": 2},
+        wait={"since": "2025-02-27", "days": 7},
+        new_acts=["pass 1", "pass 2", "pass 3"],
+    )
+    assert "Allowed: 2 of 3 (1, 2); not allowed: 3." in answer  # the count alone
+    assert "→ not allowed yet; allowed from 2025-03-06." in answer  # the wait alone
+    assert answer.endswith(
+        "Final, with the count and the wait together (an act is allowed only when both allow it): "
+        "Allowed: 0 of 3; not allowed: 1, 2, 3."
+    )
+    assert "final: 0 allowed, 3 not allowed, 0 not decided" in summary
+    # a wait that is not decided keeps an act the count allows not decided
+    answer = answer_of(
+        rule_words="at most 2 guest passes, and only 1 day after joining",
+        now="2025-03-02",
+        count={"op": "<", "value": 2},
+        wait={"since": "2025-03-01 20:00", "days": 1},
+    )
+    assert answer.endswith("one more act now is not decided.")
     answer = answer_of(
         rule_words="x", wait={"since": "2025-02-20", "days": 7}, now="2025-03-01", events=["e"]
     )
