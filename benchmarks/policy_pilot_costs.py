@@ -42,6 +42,7 @@ PRICES = {
     "azure/DeepSeek-V4-Flash": (0.19, 0.51),  # LiteLLM price, 2026-11-17
     "glm-5-3": (0.0, 0.0),  # CurveBender (IBM Cloud Gateway): internal, not billed
     "deepseek-4-1-flash": (0.0, 0.0),  # CurveBender (IBM Cloud Gateway): internal, not billed
+    "gpt-oss-120b": (0.0, 0.0),  # the same gateway (the verifier of experiments/itsm-rules-cb)
     "gcp/gemini-3.5-flash-lite": (0.30, 2.50),
     "aws/nemotron-super-3-120b": (0.15, 0.65),
     "anthropic/claude-haiku-5.5": (0.10, 0.50),  # OpenRouter list price, read 2026-11-16

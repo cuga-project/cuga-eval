@@ -14,3 +14,5 @@ Variants of a best profile, made for one measured question. They are not best pr
 | `handbook-haiku-graph-gate` | `handbook-gemini-graph-gate` | Haiku 5.5 as the gate for a Haiku 5.5 agent; 2026-11-08 integration check on the 3 public tasks |
 | `ab-sf-data-dsv41flash-report-norb` | – | Listing + the reporting check, no turn after the final answer (DeepSeek-V4.1-Flash on AutomationBench); the profile to compare others with |
 | `ab-sf-data-dsv41flash-report-datamap` | `ab-sf-data-dsv41flash-report-norb` | Adds `sources.data_map`: the brief says where records exist |
+| `itsm-rules-cb` | `itsm-rules` | The verifier under the model name that CurveBender serves (`gpt-oss-120b`), for runs whose `--proxy` forwards to that gateway; `itsm-rules` names `aws/gpt-oss-120b`, which it answers with 404 |
+| `itsm-rules-dsv41flash` | `itsm-rules` | DeepSeek-V4.1-Flash as the verifier of a DeepSeek-V4.1-Flash agent (one model does the task and checks its writes), next to `itsm-rules-cb` |

@@ -497,6 +497,34 @@ def test_an_unset_policy_date_is_recorded_as_its_default_and_differs_from_a_run_
     )
 
 
+def test_eog_no_tool_search_raises_the_threshold_and_refuses_find_tools_settings(monkeypatch):
+    from policy_eval.envs.compose_env import merge
+    from policy_eval.harness.adapters.itsm import _tool_search_settings
+
+    for name in ("EOG_ALL_TOOLS", "EOG_FC_BIND", "EOG_FT_NAMES", "EOG_FT_COMPACT", "EOG_NO_TOOL_SEARCH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("EOG_NO_TOOL_SEARCH", "0")  # only the value 1 turns the switch on
+    assert _tool_search_settings() == {}
+    monkeypatch.setenv("EOG_NO_TOOL_SEARCH", "1")
+    for value in (None, "0"):  # alone it would change nothing but the arm name, so the run stops
+        monkeypatch.setenv("EOG_ALL_TOOLS", value) if value else monkeypatch.delenv(
+            "EOG_ALL_TOOLS", raising=False
+        )
+        with pytest.raises(RuntimeError, match="needs EOG_ALL_TOOLS=1"):
+            _tool_search_settings()
+    monkeypatch.setenv("EOG_ALL_TOOLS", "1")
+    key = "DYNACONF_ADVANCED_FEATURES__SHORTLISTING_TOOL_THRESHOLD"
+    assert _tool_search_settings() == {key: 120}  # and no find_tools binding setting
+    assert (
+        merge("dsv41flash", "itsm", _tool_search_settings())[0][key] == "120"
+    )  # it reaches the child's env file
+    for name, value in (("EOG_FT_COMPACT", "1"), ("EOG_FT_NAMES", "1"), ("EOG_FC_BIND", "apps")):
+        monkeypatch.setenv(name, value)
+        with pytest.raises(RuntimeError, match=name):
+            _tool_search_settings()
+        monkeypatch.delenv(name)
+
+
 def test_the_checks_an_adapter_builds_itself_report_their_tokens():
     from policy_eval.harness.adapters.automationbench import check_usage
 
@@ -721,7 +749,7 @@ def test_the_short_find_tools_result_is_set_in_this_adapters_env_and_not_in_the_
 def test_eog_tool_search_switches_set_the_cuga_settings_and_none_is_set_without_them(monkeypatch):
     from policy_eval.harness.adapters.itsm import _tool_search_settings
 
-    for name in ("EOG_ALL_TOOLS", "EOG_FC_BIND", "EOG_FT_NAMES", "EOG_FT_COMPACT"):
+    for name in ("EOG_ALL_TOOLS", "EOG_FC_BIND", "EOG_FT_NAMES", "EOG_FT_COMPACT", "EOG_NO_TOOL_SEARCH"):
         monkeypatch.delenv(name, raising=False)
     assert _tool_search_settings() == {}
     monkeypatch.setenv("EOG_FT_COMPACT", "0")  # only the value 1 turns a switch on
@@ -2197,3 +2225,61 @@ def test_the_scan_reads_tool_calls_and_logs_and_leaves_out_prompts_and_the_codes
     own = "2026-11-05 | INFO | cuga.config:<module>:327 - Models config path: /Users/x/settings.toml\n"
     done = scan_folder(tmp_path, "clean", clean, own)
     assert done.returncode == 0 and "0 hits" in done.stdout
+
+
+# -- policy checks that could not be made ---------------------------------------------------------------------------------
+
+
+def _audit_parts(*lines):
+    return type("Parts", (), {"audit": type("Audit", (), {"lines": [dict(x) for x in lines]})()})()
+
+
+FAILED_CALL = {"component": "verifier", "rule_id": "model_call", "verdict": "error"}
+
+
+def test_a_check_that_could_not_be_made_is_counted_by_component_and_kind_and_a_verdict_is_not():
+    parts = _audit_parts(
+        FAILED_CALL,
+        FAILED_CALL,
+        {"component": "gate", "rule_id": "hook_failed", "verdict": "error"},
+        {
+            "component": "rules",
+            "rule_id": "verifier",
+            "verdict": "error",
+        },  # the component's note on the same failure
+        {"component": "rules", "rule_id": "r_1", "verdict": "deny"},
+        {"component": "verifier", "rule_id": "model_call", "verdict": "allow"},
+    )
+    assert hr.failed_checks(parts) == {"gate.hook_failed": 1, "verifier.model_call": 2}
+    assert hr.failed_checks_text(hr.failed_checks(parts)) == "gate.hook_failed 1, verifier.model_call 2"
+
+
+def test_no_failed_check_without_an_audit_and_a_result_keeps_the_count_or_has_none_in_an_old_file(tmp_path):
+    assert hr.failed_checks(type("Parts", (), {"audit": None})()) == {}
+    assert hr.failed_checks(type("Parts", (), {})()) == {}
+    result = Result(benchmark="itsm", task="t1", failed_checks={"verifier.model_call": 3})
+    result.write(tmp_path / "t1.json")
+    data = json.loads((tmp_path / "t1.json").read_text())
+    assert Result.from_dict(data).failed_checks == {"verifier.model_call": 3}
+    del data["failed_checks"]  # a file from before the field
+    assert Result.from_dict(data).failed_checks == {}
+
+
+def test_the_report_says_in_how_many_results_a_policy_check_could_not_be_made_and_keeps_the_score(tmp_path):
+    for task, failed in (("t1", {"verifier.model_call": 3}), ("t2", {"verifier.model_call": 2}), ("t3", {})):
+        folder = tmp_path / "fc_A_t1"
+        folder.mkdir(parents=True, exist_ok=True)
+        Result(
+            benchmark="automationbench",
+            task=task,
+            run="fc_A_t1",
+            score=Score(1.0, 1.0, True, 0),
+            failed_checks=failed,
+        ).write(folder / f"{task}.json")
+    write_result(tmp_path, "fc_B_t1", "t1", 1.0, True, 0)
+    arm = rp.summarize("fc_A", rp.load_arm("fc_A", roots=[tmp_path], tau2_root=tmp_path / "none"))
+    assert arm.checks_failed == 2 and arm.failed_checks == {"verifier.model_call": 5}
+    assert arm.results == 3 and arm.mean == 1.0  # the results count as before
+    text = rp.render(["fc_A", "fc_B"], roots=[tmp_path], tau2_root=tmp_path / "none")
+    assert "fc_A: in 2 of 3 graded results a policy check could not be made (verifier.model_call 5)" in text
+    assert "fc_B: in" not in text

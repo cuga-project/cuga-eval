@@ -1,0 +1,23 @@
+# itsm-rules with DeepSeek-V4.1-Flash as the write verifier, for a run whose agent is also DeepSeek-V4.1-Flash
+# (--model dsv41flash, through CurveBender): one model does the task and checks its own writes. The question: what the
+# verifier gives when it is the agent's model, next to experiments/itsm-rules-cb (gpt-oss-120b as the verifier).
+# The verifier takes a model name, not "agent", so this profile fits only that agent model. Everything else is as in
+# itsm-rules.
+policy:
+  package: packages/itsm/{policy}/builds/package.json
+  sources: {data: false, discovery: false, request: false}
+  authority: {supersedes: false}
+  checkers:
+    rules: on
+    gate: {mode: off}
+    verifier: {mode: on, model: deepseek-4-1-flash, scope: all_statements, may_deny: false}
+    write_checks: off  # separate hooks, as measured
+  organizers:
+    procedure_tools: off
+    guide: off
+    loop: off
+    sop_tracker: off
+    navigator: off
+    requirements_tracker: off
+  obligations: {producers: []}
+  decisions: {mode: off}

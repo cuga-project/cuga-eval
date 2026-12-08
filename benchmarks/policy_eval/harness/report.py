@@ -142,6 +142,10 @@ class ArmReport:
     guardrails_broken: Optional[float]  # per task: the mean over its results, then the mean over tasks
     not_graded: List[str] = field(default_factory=list)  # "task: error"
     ended_on_error: int = 0  # graded, and the agent stopped on an error
+    checks_failed: int = 0  # graded results in which a policy check could not be made (Result.failed_checks)
+    failed_checks: Dict[str, int] = field(
+        default_factory=dict
+    )  # their sum, "<component>.<what failed>" -> count
     code_shas: List[Optional[str]] = field(
         default_factory=list
     )  # of the results that count; None: not recorded
@@ -191,10 +195,20 @@ def summarize(arm: str, results: List[Result]) -> ArmReport:
         ),
         not_graded=[f"{r.task}: {r.error}" for r in results if r.score is None],
         ended_on_error=sum(bool(r.error) for r in scored),
+        checks_failed=sum(bool(r.failed_checks) for r in scored),
+        failed_checks=_sum_counts(r.failed_checks for r in scored),
         code_shas=_values(r.code_sha for r in scored),
         profile_hashes=_values(r.profile_hash for r in scored),
         switch_hashes=_values(r.switch_hash for r in scored if r.switch_hash is not None),
     )
+
+
+def _sum_counts(rows: Iterable[Dict[str, int]]) -> Dict[str, int]:
+    total: Dict[str, int] = {}
+    for row in rows:
+        for name, n in (row or {}).items():
+            total[name] = total.get(name, 0) + n
+    return dict(sorted(total.items()))
 
 
 def _values(values: Iterable[Optional[str]]) -> List[Optional[str]]:
@@ -316,6 +330,12 @@ def render(specs: List[str], **where: Any) -> str:
         for a in arms:
             if a.ended_on_error:
                 lines.append(f"\n{a.arm}: {a.ended_on_error} graded results ended on an agent error.")
+            if a.checks_failed:
+                what = ", ".join(f"{name} {n}" for name, n in a.failed_checks.items())
+                lines.append(
+                    f"\n{a.arm}: in {a.checks_failed} of {a.results} graded results a policy check could not be made "
+                    f"({what}). The agent went on without it: these results do not measure the profile as written."
+                )
             if a.not_graded:
                 lines.append(f"\n{a.arm}: {len(a.not_graded)} results not graded, not counted:")
                 lines += [f"- {x[:200]}" for x in a.not_graded]
