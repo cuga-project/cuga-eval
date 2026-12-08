@@ -140,6 +140,26 @@ $HARNESS_PYTHON -I harness/report.py --runs mine_base mine_sw
 - A task with a result is skipped on a second start, unless it errored or has no score. A task that stops before grading shows
   `not run: <reason>` and has no score.
 
+## A Langfuse trace of each task
+
+`--langfuse` on `harness/run.py` sends one trace per task to a local Langfuse. `LANGFUSE_ENV_FILE` names the file with
+its keys and address (`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_BASE_URL` or the older
+`LANGFUSE_HOST`); do not point it at the repo's
+`.env`, because every value of the file goes to the run. Without the flag a task gets no `LANGFUSE_` variable and nothing
+is sent.
+
+| In the trace | What it shows | Needs |
+|---|---|---|
+| The agent's run: model calls and tool calls | Prompt, answer, reasoning, tokens and time of each model call; arguments, result and time of each tool call | cuga-agent with SDK tracing (#1131, in `main` since 2026-11-22) |
+| `policy/<component>: <verdict>` events | Each line of the task's `audit.jsonl`: the rule, hook and tool, the verdict and the evidence. A check that could not be made has the level ERROR | polisys with `AuditLog.add_listener` |
+| `policy model: <component>` generations | Each model call of the policy layer (the verifier, the gate, the notes, a final review): prompt, answer, tokens, time. A failed call has the level ERROR | polisys with `llm.observe_calls` |
+| Scores `strict` and `partial`; tags and metadata | The grade; the run, profile, set, model and snapshot, to filter by | – |
+
+With a snapshot of an older polisys the two policy rows are left out, and the task log says so in a line that starts with
+`langfuse:`. The prompt of a policy model holds policy text and task data, so it leaves the run only with `--langfuse`.
+The policy events and generations are children of the run's root (`cuga.invoke`), next to the tool calls and in time
+order, not under the tool call they belong to (cuga-agent #1277).
+
 ## The date of an AutomationBench task
 
 Two switches of the shell set which date a run uses. Each result records them (`switch_hash`).
@@ -265,7 +285,8 @@ AGENTS.md. 178 tasks x 3 trials x 3 arms take about 6 hours at 90 model calls pe
 
 - `TAU2_WORKTREE`: the cuga-eval checkout with tau2-bench, for the τ² adapter and set builder (default `~/dev/cuga-eval-tau2`).
 - `HANDBOOK_SAMPLE`: the downloaded HANDBOOK sample (default `~/dev/untrusted/handbook-sample`), read only.
-- `LANGFUSE_ENV_FILE`: the keys of a local Langfuse, for `--langfuse` (default `~/dev/langfuse-latest/cuga.env`).
+- `LANGFUSE_ENV_FILE`: the keys of a local Langfuse, for `--langfuse` (default `~/dev/langfuse-latest/cuga.env`); see
+  "A Langfuse trace of each task".
 
 ## Known state of the tests
 

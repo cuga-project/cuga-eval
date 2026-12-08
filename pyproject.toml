@@ -14,7 +14,8 @@ dependencies = [
     "griffelib",
     # Inherits the per-platform `transformers` fork described in the docling note below.
     # That is upstream's constraint, not ours; don't "fix" the skew with an override here.
-    "sentence-transformers",
+    # >=5.6.0 fixes PYSEC-2026-4164 (local model loading ignores trust_remote_code=False).
+    "sentence-transformers>=5.6.0",
     "langfuse>=3",
     "cuga-oak-health",
     # Nothing here imports docling. It is a direct dependency only to hoist a floor onto
@@ -38,7 +39,8 @@ dependencies = [
     "docling>=2.94,<3",
     "langchain>=1.3.9",
     "langsmith>=0.8.18",
-    "msgpack>=1.2.1",
+    # 1.2.3+ fixes CVE-2026-114613.
+    "msgpack>=1.2.3",
     "pydantic-settings>=2.14.2",
     # 3.14.3+ fixes CVE-2026-69244 (OOB heap read in the C response parser),
     # CVE-2026-69243 (request smuggling via WebSocket upgrade) and CVE-2026-59881.
@@ -52,6 +54,13 @@ dependencies = [
     "cryptography>=50.0.0",
     "python-multipart>=0.0.31",
     "starlette>=1.3.1",
+    # Security floors for transitive dependencies (issue #200). cuga-agent has the same floors,
+    # but in `[tool.uv] constraint-dependencies`, which do not reach our resolution (see the
+    # docling note above). Nothing here imports these packages directly.
+    "accelerate>=1.15.0",  # PYSEC-2026-3804 (GHSA-4j2p-28q2-5m79), via docling-slim
+    "fsspec>=2026.6.0",  # PYSEC-2026-4217 (GHSA-27vj-qcqg-25rc), via huggingface-hub / torch
+    "multidict>=6.9.1",  # PYSEC-2026-4244 (GHSA-54p9-h82j-f925), via aiohttp / yarl
+    "urllib3>=2.8.0",  # PYSEC-2026-4175, PYSEC-2026-4176, PYSEC-2026-4177, via requests and others
 ]
 
 [tool.uv]
