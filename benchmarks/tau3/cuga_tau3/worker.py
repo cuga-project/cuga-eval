@@ -11,14 +11,20 @@ call is handed to the relay, tau2's orchestrator runs it in the environment (so 
 the trajectory the evaluator replays), and the tool returns tau2's result text verbatim.
 
 The configuration's ``[adapter]`` features (``cuga_config.toml``) also run here: the local tools
-``calculate``, ``compare_options`` and ``check_limit`` answer in the worker, so tau2 never sees their calls;
+``calculate``, ``compare_options`` and ``check_limit`` answer in the worker, so tau2 never sees their calls (each
+call and its full answer go to the simulation's ``*.local_tools.jsonl`` next to its log);
 ``omit_optional_text`` leaves optional free-text arguments out of a call before tau2 receives it.
+
+A turn that fails because CUGA's model endpoint does not answer (``endpoint_failure``) raises, and tau2 runs the
+simulation again. Any other failure of a turn is the agent's: CUGA's error text, or a fixed one when CUGA has none,
+goes to the customer as CUGA's reply, and tau2 grades the conversation as it grades any other.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -27,6 +33,7 @@ import sys
 import threading
 import traceback
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -61,6 +68,45 @@ MODEL_ROLES = ("planner", "chat", "final_answer", "code", "qa", "action")
 def build_special_instructions(policy: str, instruction: str | None = None) -> str:
     text = (instruction or AGENT_INSTRUCTION).strip()
     return f"{text}\n\n{POLICY_TEMPLATE.format(policy=policy.strip())}"
+
+
+# HTTP statuses with which the model endpoint refuses to serve a request: a rejected key (401, 403), an unknown model
+# or address (404), a timeout (408) or a rate limit (429); every 5xx is a server error.
+ENDPOINT_STATUSES = frozenset({401, 403, 404, 408, 429})
+# The worker log's mark for a failed turn that went to the customer as CUGA's reply (judge.py counts them).
+FAILURE_REPLY_MARK = "[tau3-worker] failed turn sent as CUGA's reply"
+EMPTY_ANSWER_REPLY = "Error: the agent returned an empty answer."
+
+
+def _connection_errors() -> tuple[type[BaseException], ...]:
+    kinds: list[type[BaseException]] = [TimeoutError, ConnectionError]
+    with contextlib.suppress(ImportError):
+        import openai
+
+        kinds.append(openai.APIConnectionError)  # includes openai.APITimeoutError
+    with contextlib.suppress(ImportError):
+        import httpx
+
+        kinds.append(httpx.TransportError)  # timeouts, refused and dropped connections
+    return tuple(kinds)
+
+
+def endpoint_failure(exc: BaseException) -> bool:
+    """Whether a turn failed because CUGA's model endpoint did not answer: a connection error or a timeout, or an
+    HTTP status in ``ENDPOINT_STATUSES`` or 5xx, anywhere in the exception's chain. Such a turn raises, so tau2 runs
+    the simulation again; any other failure is the agent's own."""
+    connection = _connection_errors()
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, connection):
+            return True
+        status = getattr(current, "status_code", None)
+        if isinstance(status, int) and (status in ENDPOINT_STATUSES or status >= 500):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 class UsageMeter:
@@ -153,7 +199,11 @@ def make_local_tool(openai_schema: dict[str, Any], run: Callable[..., Awaitable[
 
 
 class ToolBridge:
-    """Turns CUGA tool calls into ``tool_call`` events and waits for tau2's result."""
+    """Turns CUGA tool calls into ``tool_call`` events and waits for tau2's result.
+
+    A call CUGA gives up on (its tool timeout, ``TOOL_CALL_TIMEOUT`` in ``relay_agent.HARNESS_ENV``) has already been
+    sent to tau2, which still runs it: tau2's environment can change while CUGA saw the call fail. The worker log
+    then shows tau2's late result ("ignoring result for call ...")."""
 
     def __init__(
         self,
@@ -267,6 +317,8 @@ class Session:
         self.bridge = ToolBridge(emit, self.session, usage=self.meter.take)
         self.adapter = dict(init.get("adapter") or {})
         self.transcript = Transcript()
+        # Each local tool call with its full answer, one JSON line each: tau2's trajectory does not show these calls.
+        self.tool_log = Path(init["tool_log"]) if init.get("tool_log") else None
         # The adapter's local tools, after tau2's tools and in this order.
         self.local_tools: list[str] = []
         if "calculator" in self.adapter:
@@ -333,7 +385,11 @@ class Session:
         value = expressions if expressions not in (None, "", [], ()) else expression  # either name works
         count = len(calculator.split_expressions(value))
         print(f"[tau3-worker] calculate: {count} expression(s)", file=sys.stderr)
-        return calculator.evaluate_many(value)
+        answer = calculator.evaluate_many(value)
+        record_local_call(
+            self, calculator.CALC_TOOL, {"expression": expression, "expressions": expressions}, answer
+        )
+        return answer
 
     async def _compare_options(
         self, options: Any = None, requirements: Any = None, goal: Any = None, **_: Any
@@ -342,17 +398,21 @@ class Session:
         The words of each requirement and goal are checked as copied against the customer's messages, the tool
         results and the retrieved documents of this conversation; nothing else is read."""
         self.compare_calls += 1
+        arguments = {"options": options, "requirements": requirements, "goal": goal}
         if self.compare_calls > comparison.MAX_CALLS:
             print("[tau3-worker] compare_options: input error: no calls left", file=sys.stderr)
-            return (
+            answer = (
                 f"Error: {comparison.COMPARE_TOOL} allows {comparison.MAX_CALLS} calls per conversation; "
                 "none are left."
             )
+            record_local_call(self, comparison.COMPARE_TOOL, arguments, answer)
+            return answer
         source = "\n".join(self.transcript.evidence())
         answer, summary = comparison.run(
             options, requirements, goal, said=lambda words: quoted_in(words, source)
         )
         print(f"[tau3-worker] compare_options: {summary}", file=sys.stderr)
+        record_local_call(self, comparison.COMPARE_TOOL, arguments, answer)
         return answer
 
     async def _check_limit(
@@ -371,11 +431,22 @@ class Session:
         words and the dates are checked as copied against the customer's messages, the tool results, the retrieved
         documents and the agent's instructions. Nothing else is read."""
         self.limit_calls += 1
+        arguments = {
+            "rule_words": rule_words,
+            "count": count,
+            "events": events,
+            "own_calls": own_calls,
+            "new_acts": new_acts,
+            "wait": wait,
+            "now": now,
+        }
         if self.limit_calls > limits.MAX_CALLS:
             print("[tau3-worker] check_limit: input error: no calls left", file=sys.stderr)
-            return (
+            answer = (
                 f"Error: {limits.LIMIT_TOOL} allows {limits.MAX_CALLS} calls per conversation; none are left."
             )
+            record_local_call(self, limits.LIMIT_TOOL, arguments, answer)
+            return answer
         source = "\n".join([str(self.policy or ""), *self.transcript.evidence()])
         answer, summary = limits.run(
             rule_words,
@@ -389,6 +460,7 @@ class Session:
             said=lambda text: quoted_in(text, source),
         )
         print(f"[tau3-worker] check_limit: {summary}", file=sys.stderr)
+        record_local_call(self, limits.LIMIT_TOOL, arguments, answer)
         return answer
 
     async def run_turn(self, content: str) -> str:
@@ -402,13 +474,39 @@ class Session:
         return answer
 
     async def _invoke(self, messages: list[Any]) -> str:
-        result = await self.agent.invoke(messages, thread_id=self.session)
-        if result.error:
-            raise RuntimeError(f"CugaAgent.invoke returned an error: {result.error}")
+        """CUGA's reply to one customer turn. A model endpoint that does not answer raises (tau2 runs the simulation
+        again); any other failure of the turn goes to the customer as CUGA's reply, so tau2 grades it."""
+        try:
+            result = await self.agent.invoke(messages, thread_id=self.session)
+        except Exception as exc:
+            if endpoint_failure(exc):
+                raise
+            traceback.print_exc()
+            print(f"{FAILURE_REPLY_MARK}: {type(exc).__name__}", file=sys.stderr)
+            return f"Error: the agent failed on this turn ({type(exc).__name__})."
         answer = result.answer if isinstance(result.answer, str) else str(result.answer or "")
+        if result.error:  # CUGA's own reply for it is "Error: <message>"
+            print(f"{FAILURE_REPLY_MARK}: CUGA error: {result.error}", file=sys.stderr)
+            return answer if answer.strip() else f"Error: {result.error}"
         if not answer.strip():
-            raise RuntimeError("CugaAgent.invoke returned an empty answer")
+            print(f"{FAILURE_REPLY_MARK}: empty answer", file=sys.stderr)
+            return EMPTY_ANSWER_REPLY
         return answer
+
+
+def record_local_call(session: Any, tool: str, arguments: dict[str, Any], answer: str) -> None:
+    """Append one local tool call and its full answer to the simulation's local-tool log, if it has one."""
+    path = getattr(session, "tool_log", None)
+    if path is None:
+        return
+    entry = {
+        "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        "tool": tool,
+        "arguments": arguments,
+        "answer": answer,
+    }
+    with open(path, "a", encoding="utf-8") as out:
+        out.write(json.dumps(_redact(entry, _secrets()), ensure_ascii=False, default=str) + "\n")
 
 
 SECRET_KEYS = {"api_key", "apikey", "execd_api_key", "token", "vault_token", "password", "client_secret"}
@@ -431,6 +529,12 @@ def _secret_strings() -> list[str]:
             if host not in ("", "127.0.0.1", "localhost"):
                 found.add(host)
     return sorted((v for v in found if len(v) >= 6), key=len, reverse=True)
+
+
+@functools.lru_cache(maxsize=1)
+def _secrets() -> list[str]:
+    """``_secret_strings()`` of this process, read once (the worker's environment does not change)."""
+    return _secret_strings()
 
 
 def _redact(value: Any, secrets: list[str]) -> Any:
@@ -577,7 +681,7 @@ async def serve(out: TextIO) -> int:
         session = Session(init, emit)
     except Exception as exc:
         traceback.print_exc()
-        emit({"ev": P.EV_ERROR, "message": f"init failed: {type(exc).__name__}: {exc}"})
+        emit({"ev": P.EV_ERROR, "message": _redact(f"init failed: {type(exc).__name__}: {exc}", _secrets())})
         return 2
     from importlib.metadata import version
 
@@ -585,7 +689,7 @@ async def serve(out: TextIO) -> int:
         config = effective_config(session)
     except Exception as exc:  # never block a run on the diagnostic dump
         traceback.print_exc()
-        config = {"error": f"{type(exc).__name__}: {exc}"}
+        config = _redact({"error": f"{type(exc).__name__}: {exc}"}, _secrets())
     emit(
         {
             "ev": P.EV_READY,
@@ -601,9 +705,10 @@ async def serve(out: TextIO) -> int:
         try:
             answer = await session.run_turn(content)
             emit({"ev": P.EV_REPLY, "content": answer, "usage": session.meter.take()})
-        except Exception as exc:
+        except Exception as exc:  # the model endpoint did not answer (Session._invoke), or the worker failed
+            # itself: the relay raises, and tau2 runs the simulation again
             traceback.print_exc()
-            emit({"ev": P.EV_ERROR, "message": f"{type(exc).__name__}: {exc}"})
+            emit({"ev": P.EV_ERROR, "message": _redact(f"{type(exc).__name__}: {exc}", _secrets())})
 
     while True:
         raw = await inbox.get()

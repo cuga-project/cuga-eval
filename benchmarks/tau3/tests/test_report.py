@@ -64,16 +64,9 @@ def test_infrastructure_errors_are_left_out_like_tau2():
     markdown = render_markdown(rows, total, {})
     assert "1/2 passed" in markdown
     assert "1 of 3 simulations did not run" in markdown
+    assert "`--save-to <this run> --auto-resume`" in markdown  # tau2 reruns only the missing ones
 
 
 def test_no_note_when_every_simulation_ran():
     rows = simulation_rows([_sim("t1", 1.0)])
     assert "did not run" not in render_markdown(rows, totals(rows), {})
-
-
-def test_budget_stops_are_named():
-    stopped = _sim("t2", 0.0)
-    stopped.termination_reason = "agent_stop"
-    rows = simulation_rows([_sim("t1", 1.0), stopped])
-    markdown = render_markdown(rows, totals(rows), {})
-    assert "1 simulation(s) ended at the tool-call budget" in markdown

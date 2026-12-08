@@ -35,16 +35,50 @@ import io
 import json
 import math
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from cuga_tau3.worker import FAILURE_REPLY_MARK
 from report import is_infrastructure_error, run_header
 
 # At the end of a run, print the per-simulation panels only up to this many simulations
 # (tau2 printed each one as it finished); judge.txt always has all of them.
 CONSOLE_PANEL_LIMIT = 20
 REPORT_WIDTH = 100
+# tau2's console line for a simulation it runs again after an exception (runner/progress.py), as console.log keeps it.
+TAU2_RETRY = re.compile(r"^\s*Retry \d+/\d+ for task (\S+): ")
+
+
+def run_events(run_dir: Path) -> dict[str, Any] | None:
+    """What results.json does not record: the attempts tau2 ran again after an exception (console.log) and the CUGA
+    turns that failed and went to the customer as CUGA's reply (the worker logs). None without console.log."""
+    console = run_dir / "console.log"
+    if not console.is_file():
+        return None
+    with console.open(errors="replace") as lines:
+        retried = sorted(m.group(1) for line in lines if (m := TAU2_RETRY.match(line)))
+    failed_turns = 0
+    for log in sorted((run_dir / "cuga_logs").glob("*.log")):
+        with log.open(errors="replace") as lines:
+            failed_turns += sum(line.startswith(FAILURE_REPLY_MARK) for line in lines)
+    return {"retried_attempts": retried, "failed_turns_replied": failed_turns}
+
+
+def agent_setup(run_dir: Path) -> str | None:
+    """The agent configuration the run's manifest records: the adapter's features that were on and the instruction
+    paragraphs. None without a manifest."""
+    path = run_dir / "cuga_tau3_manifest.json"
+    if not path.is_file():
+        return None
+    config = json.loads(path.read_text()).get("cuga_config") or {}
+    files = config.get("prompt_files")
+    paragraphs = ", ".join(files) if files else ("yes" if config.get("instruction") else "none")
+    return (
+        f"agent configuration {Path(config.get('file') or '?').name} (sha {str(config.get('sha256') or '?')[:12]}): "
+        f"adapter features {', '.join(config.get('adapter') or {}) or 'none'}; instruction paragraphs {paragraphs}"
+    )
 
 
 def results_file(path: Path) -> Path:
@@ -164,7 +198,13 @@ def _mark(ok: bool) -> str:
     return "✓" if ok else "✗"
 
 
-def render_leaderboard(view: dict[str, Any], run_name: str = "<run>") -> str:
+def render_leaderboard(
+    view: dict[str, Any],
+    run_name: str = "<run>",
+    *,
+    setup: str | None = None,
+    events: dict[str, Any] | None = None,
+) -> str:
     entry = view["entry"]
     failed = view.get("infrastructure_errors") or []
     total = view.get("simulations", 0)
@@ -188,10 +228,20 @@ def render_leaderboard(view: dict[str, Any], run_name: str = "<run>") -> str:
         + (f" · retrieval_config {entry['retrieval_config']}" if entry.get("retrieval_config") else ""),
         f"agent llm {view['agent_llm']} · user simulator {view['user_simulator']}",
     ]
+    if setup:
+        lines.append(setup)
     if failed:
         lines.append(
             f"⚠ covers {total - len(failed)} of {total} simulations: tau2 leaves the {len(failed)} "
             "infrastructure errors out of pass^k"
+        )
+    if events is not None:
+        retried = events["retried_attempts"]
+        lines.append(
+            f"tau2 ran {len(retried)} simulation attempt(s) again after an exception"
+            + (f" (tasks {', '.join(sorted(set(retried)))})" if retried else "")
+            + f"; {events['failed_turns_replied']} CUGA turn(s) failed and went to the customer as CUGA's reply "
+            "(graded)"
         )
     lines += [
         "═══ Submission checks (`tau2 submit verify-trajs`) ═══",
@@ -214,16 +264,6 @@ def render_notes(simulations: list[Any], metrics: Any) -> str:
         notes.append(
             '"LLM Judge Review" is tau2\'s optional conversation review (auto_review); it did not run '
             "here and is not part of the reward."
-        )
-    budget_stops = sum(
-        1
-        for sim in simulations
-        if getattr(sim.termination_reason, "value", sim.termination_reason) == "agent_stop"
-    )
-    if budget_stops:
-        notes.append(
-            f"{budget_stops} agent stop(s) (🤖): the relay ended those simulations at the tool-call budget "
-            "(--max-tool-calls); tau2 graded what had been done by then."
         )
     if all(getattr(sim, "agent_cost", None) is None for sim in simulations):
         notes.append(
@@ -278,9 +318,10 @@ def write_report(results: Any, run_dir: Path, *, regrade_rows: list[dict[str, An
     )
     metrics = compute_metrics(results)
     view = leaderboard_view(results)
+    setup, events = agent_setup(run_dir), run_events(run_dir)
     tail = [
         _render(lambda d: d.display_agent_metrics(metrics)) + render_notes(simulations, metrics),
-        render_leaderboard(view, run_dir.name),
+        render_leaderboard(view, run_dir.name, setup=setup, events=events),
     ]
     if regrade_rows is not None:
         tail.append(render_regrade(regrade_rows))
@@ -291,6 +332,8 @@ def write_report(results: Any, run_dir: Path, *, regrade_rows: list[dict[str, An
         "header": header,
         "metrics": _finite(metrics.model_dump(mode="json")),
         "leaderboard": view,
+        "agent_setup": setup,
+        "run_events": events,
         "regrade": regrade_rows,
     }
     run_dir.mkdir(parents=True, exist_ok=True)

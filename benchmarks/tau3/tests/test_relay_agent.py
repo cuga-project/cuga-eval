@@ -128,33 +128,37 @@ def test_the_configuration_reaches_the_worker_and_usage_reaches_tau2(tmp_path):
         relay.stop()
 
 
-def test_tool_call_budget_ends_the_simulation_as_an_agent_stop(tmp_path):
-    spec = WorkerSpec(
-        python=sys.executable,
-        env=worker_env(dict(os.environ), {}),
-        log_dir=tmp_path / "logs",
-        workdir=tmp_path / "work",
-        init_timeout=60,
-        event_timeout=60,
-        script=FAKE_WORKER,
-        max_tool_calls=1,
-    )
-    relay = CugaRelayAgent(tools=[as_tool(lookup)], domain_policy="policy", worker=spec, log_name="task_t")
-    try:
-        state = relay.get_init_state(message_history=[_greeting()])
-        first, state = relay.generate_next_message(UserMessage(role="user", content="twice"), state)
-        assert first.is_tool_call() and not CugaRelayAgent.is_stop(first)
-        result = ToolMessage(id=first.tool_calls[0].id, role="tool", content="1", requestor="assistant")
-        stop, state = relay.generate_next_message(result, state)
-        # the second call is over budget: it is not run, the simulation ends instead
-        assert not stop.is_tool_call() and CugaRelayAgent.is_stop(stop)
-        assert state.stopped_at_budget and state.tool_calls == 1
-        assert stop.usage == {"prompt_tokens": 30, "completion_tokens": 4}
-        stop.validate()
-    finally:
-        relay.stop()
-
-
-def test_a_reply_is_never_a_stop():
+def test_the_relay_never_ends_a_simulation():
+    """Only the user simulator or tau2's own limits end a simulation (tau2 scores a cut one 0)."""
     reply = AssistantMessage(role="assistant", content="###STOP### is how I end, said the model")
     assert not CugaRelayAgent.is_stop(reply)
+
+
+def test_the_worker_gets_cugas_endpoint_only():
+    parent = {
+        "PATH": "/bin",
+        "DYNACONF_X": "1",
+        "VIRTUAL_ENV": "/tau2/.venv",
+        "OPENAI_API_KEY": "user-slot-key",  # pragma: allowlist secret
+        "OPENAI_API_BASE": "https://user.example/v1",
+        "LITELLM_PROXY_API_KEY": "user-slot-key",  # pragma: allowlist secret
+        "LITELLM_PROXY_API_BASE": "https://user.example",
+    }
+    cuga = {
+        "OPENAI_API_KEY": "cuga-slot-key",  # pragma: allowlist secret
+        "OPENAI_BASE_URL": "https://cuga.example/v1",
+    }
+    env = worker_env(parent, cuga)
+    assert (env["OPENAI_API_KEY"], env["OPENAI_BASE_URL"]) == (
+        cuga["OPENAI_API_KEY"],
+        cuga["OPENAI_BASE_URL"],
+    )
+    assert not {k for k in env if k.startswith(("LITELLM_PROXY_", "OPENAI_API_BASE"))}
+    assert (env["PATH"], env["DYNACONF_X"]) == ("/bin", "1") and "VIRTUAL_ENV" not in env
+
+
+def test_each_simulation_gets_its_own_local_tool_log(agent):
+    agent.get_init_state(message_history=[_greeting()])
+    log = Path(agent.loaded_config["tool_log"])
+    assert log.parent == agent._spec.log_dir
+    assert log.name == f"{agent._worker.log_path.stem}.local_tools.jsonl"  # next to its worker log

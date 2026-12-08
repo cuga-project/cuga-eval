@@ -2,8 +2,8 @@
 
 ``run.sh`` next to this file runs the reference setting in full. The defaults here are that setting's
 benchmark side: the default CUGA configuration, every task of the split, alltools retrieval, 4 trials, seed
-300, at most 120 tool calls per simulation and a user simulator at low reasoning effort. Models and key slots are named on the
-command line. Directly, with tau2-bench's own interpreter (``setup.sh`` builds it)::
+300, at most 200 messages per simulation (tau2's --max-steps) and a user simulator at low reasoning effort. Models
+and key slots are named on the command line. Directly, with tau2-bench's own interpreter (``setup.sh`` builds it)::
 
     benchmarks/tau3/.deps/tau2-bench/.venv/bin/python benchmarks/tau3/run_tau3.py \\
         --agent-llm <CUGA's model> --key-slot <n> --user-llm litellm_proxy/<user model> --user-key-slot <n> \\
@@ -23,7 +23,8 @@ own directory, ``runs/<save-to>/`` (gitignored):
   simulation, tau2's metrics table, the leaderboard entry and the submission checks;
 * ``summary.md`` / ``summary.json`` — one line per simulation (``report.py``);
 * ``console.log`` (everything printed), ``cuga_tau3_manifest.json``, ``cuga_logs/`` (one CUGA
-  worker log per simulation; they name the proxy host, so do not share them as they are).
+  worker log per simulation, which names the proxy host, so do not share it as it is; and one
+  ``*.local_tools.jsonl`` per simulation: each call of the adapter's local tools with its full answer).
 """
 
 from __future__ import annotations
@@ -42,16 +43,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DEPS = HERE / ".deps"
 DEFAULT_CUGA_PYTHON = DEPS / "cuga-agent" / ".venv" / "bin" / "python"
-# Every simulation has a tool-call budget: a run may ask for 1..120. tau2's own limit, --max-steps (200 messages; a
-# tool call and its result are two), applies as well.
-MAX_TOOL_CALLS_LIMIT = 120
 # The defaults are the reference setting: the CUGA configuration in cuga_config.toml (tests/test_default_config.py
-# pins it), alltools retrieval, 4 trials, at most 120 tool calls, the user simulator at low reasoning effort.
+# pins it), alltools retrieval, 4 trials, at most 200 messages per simulation, the user simulator at low reasoning
+# effort. The only cap on a conversation is tau2's own (--max-steps), which scores a simulation it cuts 0.
 DEFAULT_CUGA_CONFIG = HERE / "cuga_config.toml"
 DEFAULT_RETRIEVAL_CONFIG = "alltools"  # banking_knowledge: tau2's own default, recorded by name
 DEFAULT_NUM_TRIALS = 4
 DEFAULT_USER_LLM_ARGS = {"reasoning_effort": "low"}
-MAX_TOOL_CALLS_DEFAULT = 120
 
 
 def read_env_file(path: Path) -> dict[str, str]:
@@ -117,6 +115,31 @@ def git_changed(path: Path) -> list[str] | None:
     except Exception:
         return None
     return [line[3:] for line in done.stdout.splitlines() if line.strip()]
+
+
+CHECKOUTS = (
+    ("tau2-bench", "tau2_bench_commit", "tau2_bench_changed_files"),
+    ("CUGA", "cuga_commit", "cuga_changed_files"),
+    ("the adapter", "adapter_commit", "adapter_changed_files"),
+)
+
+
+def warn_about_checkouts(manifest: dict) -> list[str]:
+    """Print (and return) a warning for each checkout git could not read, or whose tracked files differ from its
+    commit: the manifest then does not pin the code that ran."""
+    warnings = []
+    for name, commit_key, changed_key in CHECKOUTS:
+        changed = manifest.get(changed_key)
+        if manifest.get(commit_key) is None:
+            warnings.append(f"git could not read the commit of {name}; the manifest records none")
+        if changed is None:
+            warnings.append(f"git could not tell whether {name} has local changes")
+        elif changed:
+            shown = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
+            warnings.append(f"{len(changed)} tracked file(s) of {name} differ from its commit: {shown}")
+    for warning in warnings:
+        print(f"[run_tau3] warning: {warning}", file=sys.stderr)
+    return warnings
 
 
 def openai_env(base_url: str, api_key: str) -> dict[str, str]:
@@ -285,7 +308,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_USER_LLM_ARGS,
         help=f"the user simulator's LLM arguments; default {json.dumps(DEFAULT_USER_LLM_ARGS)} (a reasoning model)",
     )
-    p.add_argument("--max-steps", type=int, default=200)
+    p.add_argument(
+        "--max-steps",
+        type=int,
+        default=200,
+        help="tau2's limit on messages per simulation (a tool call and its result are two); tau2 ends a "
+        "simulation that reaches it and scores it 0",
+    )
     p.add_argument("--max-errors", type=int, default=10)
     p.add_argument("--seed", type=int, default=300)
     p.add_argument("--max-concurrency", type=int, default=1)
@@ -345,13 +374,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--cuga-settings", default="settings.openai.toml", help="CUGA's model file (AGENT_SETTING_CONFIG)"
     )
     p.add_argument(
-        "--max-tool-calls",
-        type=int,
-        default=MAX_TOOL_CALLS_DEFAULT,
-        help="end a simulation when CUGA asks for more tool calls than this (tau2 ends it as AGENT_STOP and "
-        f"grades what was done); 1..{MAX_TOOL_CALLS_LIMIT}, default {MAX_TOOL_CALLS_DEFAULT}",
-    )
-    p.add_argument(
         "--llm-timeout",
         type=float,
         default=300.0,
@@ -369,10 +391,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    if not 1 <= (args.max_tool_calls or 0) <= MAX_TOOL_CALLS_LIMIT:
-        raise SystemExit(
-            f"--max-tool-calls must be between 1 and {MAX_TOOL_CALLS_LIMIT} (got {args.max_tool_calls})"
-        )
     if args.retrieval_config is None and args.domain == "banking_knowledge":
         args.retrieval_config = DEFAULT_RETRIEVAL_CONFIG
     base, key, pinned_model = slot_credentials(args.env_file, args.key_slot)  # CUGA's
@@ -461,7 +479,6 @@ def main(argv: list[str] | None = None) -> int:
             "cuga_commit": cuga_commit,
             "execution_mode": cuga.sdk.get("execution_mode", "function_calling"),
             "cuga_settings": args.cuga_settings,
-            "max_tool_calls": args.max_tool_calls or None,
             **cuga.provenance(),
         },
         llm_user=args.user_llm,
@@ -481,9 +498,12 @@ def main(argv: list[str] | None = None) -> int:
 
     manifest = {
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        # each checkout's commit and its tracked files that differ from it (None: git could not tell)
         "tau2_bench_commit": git_head(tau2_root),
+        "tau2_bench_changed_files": git_changed(tau2_root),
         "cuga_commit": cuga_commit,
-        # this adapter's code: the last commit that changed benchmarks/tau3, and its tracked files that differ
+        "cuga_changed_files": git_changed(cuga_root),
+        # this adapter's code: the last commit that changed benchmarks/tau3
         "adapter_commit": git_last_commit(HERE),
         "adapter_changed_files": git_changed(HERE),
         "agent": AGENT_NAME,
@@ -495,11 +515,11 @@ def main(argv: list[str] | None = None) -> int:
             "file": str(cuga.path),
             "sha256": cuga.sha256,
             "sdk": cuga.sdk,
+            "prompt_files": list(cuga.prompt_files),
             "instruction": cuga.instruction,
             "adapter": cuga.adapter,
         },
         "harness_env": HARNESS_ENV,
-        "max_tool_calls": args.max_tool_calls or None,
         "tau2_llm_timeout_s": args.llm_timeout,
         "note": args.note,
         "key_slot": args.key_slot,
@@ -513,18 +533,19 @@ def main(argv: list[str] | None = None) -> int:
     manifest["nl_judge_llm"] = DEFAULT_LLM_NL_ASSERTIONS  # tau2's, unchanged
     if args.judge_key_slot is not None:
         manifest["judge_key_slot"] = args.judge_key_slot
+    warn_about_checkouts(manifest)
     if args.dry_run:
         print(json.dumps(manifest, indent=2))
         return 0
 
     spec = WorkerSpec(
         python=args.cuga_python,
+        # CUGA's key slot only: worker_env drops this process's OPENAI_* and LITELLM_PROXY_* (the user slot's).
         env=worker_env(
             dict(os.environ),
             {
                 "MODEL_NAME": agent_llm,
-                "OPENAI_BASE_URL": base,
-                "OPENAI_API_KEY": key,
+                **openai_env(base, key),
                 "API_KEY": key,
                 "AGENT_SETTING_CONFIG": args.cuga_settings,
                 **HARNESS_ENV,
@@ -536,7 +557,6 @@ def main(argv: list[str] | None = None) -> int:
         instruction=cuga.instruction,
         adapter=cuga.adapter,
         config_path=run_dir / "cuga_config.json",
-        max_tool_calls=args.max_tool_calls or None,
     )
     if args.show_cuga_config:
         return show_cuga_config(spec, config, cuga, tau2_root)

@@ -1,6 +1,7 @@
 """CUGA-side pieces of the worker that need only langchain-core (no CUGA, no tau2)."""
 
 import asyncio
+import json
 from typing import Literal
 
 import pytest
@@ -155,3 +156,90 @@ def test_transcript_keeps_complete_results_and_each_retrieved_document_once():
         "doc_a": "1. Plan A\n   ID: doc_a\nRate 2%.\n\n",
         "doc_b": "2. Plan B\n   ID: doc_b\nRate 3%.\n",
     }
+
+
+class _Status(Exception):
+    """An error with an HTTP status, as the OpenAI client raises them."""
+
+    def __init__(self, status: int):
+        super().__init__(f"status {status}")
+        self.status_code = status
+
+
+def test_only_an_endpoint_that_does_not_answer_is_an_endpoint_failure():
+    for exc in (TimeoutError(), ConnectionError(), _Status(429), _Status(401), _Status(404), _Status(503)):
+        assert W.endpoint_failure(exc), exc
+    for exc in (
+        ValueError("bad"),
+        KeyError("k"),
+        _Status(400),
+        _Status(422),
+        RuntimeError("Could not read state"),
+    ):
+        assert not W.endpoint_failure(exc), exc
+    try:  # anywhere in the chain: CUGA may wrap the client's error
+        try:
+            raise TimeoutError("read timed out")
+        except TimeoutError as inner:
+            raise RuntimeError("model call failed") from inner
+    except RuntimeError as outer:
+        assert W.endpoint_failure(outer)
+
+
+def test_endpoint_failures_of_the_openai_client():
+    openai = pytest.importorskip("openai")
+    httpx = pytest.importorskip("httpx")
+    request = httpx.Request("POST", "http://model.invalid/v1/chat/completions")
+    assert W.endpoint_failure(openai.APIConnectionError(request=request))
+    assert W.endpoint_failure(openai.APITimeoutError(request=request))
+    limited = openai.RateLimitError("slow down", response=httpx.Response(429, request=request), body=None)
+    assert W.endpoint_failure(limited)
+    rejected = openai.BadRequestError("too long", response=httpx.Response(400, request=request), body=None)
+    assert not W.endpoint_failure(rejected)
+
+
+class _Agent:
+    def __init__(self, outcome):
+        self.outcome = outcome
+
+    async def invoke(self, messages, thread_id):
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return self.outcome
+
+
+def _turn(outcome) -> str:
+    from types import SimpleNamespace
+
+    return asyncio.run(W.Session._invoke(SimpleNamespace(agent=_Agent(outcome), session="s1"), []))
+
+
+def test_a_failed_turn_is_cugas_reply_and_only_an_endpoint_failure_raises(capsys):
+    from types import SimpleNamespace as NS
+
+    assert _turn(NS(answer="Your balance is $10.", error=None)) == "Your balance is $10."
+    # CUGA's own reply for an error is "Error: <message>"; it goes to the customer, so tau2 grades the conversation
+    assert _turn(NS(answer="Error: no tool call was possible", error="no tool call was possible")) == (
+        "Error: no tool call was possible"
+    )
+    assert _turn(NS(answer="", error=None)) == W.EMPTY_ANSWER_REPLY
+    assert _turn(KeyError("state")) == "Error: the agent failed on this turn (KeyError)."
+    marks = [line for line in capsys.readouterr().err.splitlines() if line.startswith(W.FAILURE_REPLY_MARK)]
+    assert len(marks) == 3  # judge.py counts these lines
+    for exc in (TimeoutError("no answer"), _Status(503)):
+        with pytest.raises(type(exc)):
+            _turn(exc)
+
+
+def test_each_local_tool_call_is_recorded_in_full(tmp_path):
+    from types import SimpleNamespace
+
+    path = tmp_path / "task_t.0001.local_tools.jsonl"
+    session = SimpleNamespace(tool_log=path)
+    answer = asyncio.run(W.Session._calculate(session, expressions=["1 + 2", "10 * 4.5%"]))
+    W.record_local_call(session, "compare_options", {"options": [{"name": "A"}]}, "1 option(s)")
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [line["tool"] for line in lines] == ["calculate", "compare_options"]
+    assert lines[0]["arguments"]["expressions"] == ["1 + 2", "10 * 4.5%"] and lines[0]["answer"] == answer
+    assert lines[1]["answer"] == "1 option(s)" and lines[1]["at"].endswith("+00:00")
+    W.record_local_call(SimpleNamespace(), "calculate", {}, "= 1")  # no log: nothing written, no error

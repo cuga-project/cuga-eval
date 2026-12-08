@@ -29,18 +29,17 @@ def test_the_runner_defaults_to_the_reference_configuration():
 def test_the_runner_defaults_to_the_reference_setting():
     run_tau3 = pytest.importorskip("run_tau3")
     parsed = run_tau3.parse_args(USER_LLM)
-    assert (parsed.num_trials, parsed.seed, parsed.max_tool_calls) == (4, 300, 120)
+    assert (parsed.num_trials, parsed.seed, parsed.max_steps) == (4, 300, 200)
     assert parsed.task_ids is None  # every task of the split
     assert parsed.user_llm_args == {"reasoning_effort": "low"}
     assert run_tau3.DEFAULT_RETRIEVAL_CONFIG == "alltools"  # applied for banking_knowledge when none is given
 
 
-def test_the_tool_call_budget_is_1_to_120():
+def test_the_adapter_never_cuts_a_conversation():
+    """tau2's --max-steps is the only cap: tau2 scores a simulation it cuts 0. The relay has no budget of its own."""
     run_tau3 = pytest.importorskip("run_tau3")
-    assert run_tau3.MAX_TOOL_CALLS_LIMIT == 120
-    assert run_tau3.parse_args([*USER_LLM, "--max-tool-calls", "80"]).max_tool_calls == 80
-    with pytest.raises(SystemExit, match="between 1 and 120"):
-        run_tau3.main([*USER_LLM, "--max-tool-calls", "121"])
+    with pytest.raises(SystemExit):
+        run_tau3.parse_args([*USER_LLM, "--max-tool-calls", "80"])
 
 
 def test_the_default_configuration_is_unchanged():
@@ -54,3 +53,4 @@ def test_the_default_configuration_is_unchanged():
         "enable_skills": False,
     }
     assert config.adapter == {"calculator": {}, "compare_options": {}, "check_limit": {}}
+    assert config.prompt_files == ("instructions/calculate.md", "instructions/decision_tools.md")

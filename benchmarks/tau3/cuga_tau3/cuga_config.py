@@ -3,8 +3,8 @@
 A TOML file (``cuga_config.toml`` next to ``run_tau3.py`` is the default) with three tables:
 
 * ``[sdk]``     — ``CugaAgent(...)`` arguments (the tools and ``special_instructions`` come from tau2);
-* ``[prompt]``  — ``append_file``: files next to the TOML whose paragraphs follow the agent instruction
-  (``worker.AGENT_INSTRUCTION``), in order;
+* ``[prompt]``  — ``append_file``: files whose paragraphs follow the agent instruction (``worker.AGENT_INSTRUCTION``),
+  in order, each a relative path inside the TOML's directory;
 * ``[adapter]`` — the adapter's features, one empty table each (``[adapter.calculator]``); a feature without
   its table is off.
 
@@ -52,6 +52,7 @@ class CugaConfig:
     sdk: dict[str, Any] = field(default_factory=dict)
     instruction: str | None = None  # None: worker.AGENT_INSTRUCTION as it is
     adapter: dict[str, Any] = field(default_factory=dict)  # feature -> {} (no options)
+    prompt_files: tuple[str, ...] = ()  # [prompt] append_file, as written
 
     def provenance(self) -> dict[str, str]:
         """What a run records about the configuration (results.json ``llm_args_agent`` and the manifest)."""
@@ -178,14 +179,21 @@ def load(path: Path) -> CugaConfig:
 
     digest = hashlib.sha256(raw)
     instruction = None
+    names: list[str] = []
     if "append_file" in prompt:
         names = prompt["append_file"]
         names = [names] if isinstance(names, str) else names
         if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
             raise CugaConfigError("[prompt] append_file is a file name or a non-empty list of file names")
         parts = []
+        home = path.parent.resolve()
         for name in names:
-            part_raw = (path.parent / name).read_bytes()
+            target = (home / name).resolve()
+            if Path(name).is_absolute() or not target.is_relative_to(home):
+                raise CugaConfigError(
+                    f"[prompt] append_file {name} must be a relative path inside the configuration's directory"
+                )
+            part_raw = target.read_bytes()
             digest.update(part_raw)  # the configuration is the TOML and the text it points to
             part = part_raw.decode("utf-8").strip()
             if not part:
@@ -196,5 +204,10 @@ def load(path: Path) -> CugaConfig:
         instruction = AGENT_INSTRUCTION.rstrip() + "\n" + "\n".join(parts)
 
     return CugaConfig(
-        path=path.resolve(), sha256=digest.hexdigest(), sdk=sdk, instruction=instruction, adapter=adapter
+        path=path.resolve(),
+        sha256=digest.hexdigest(),
+        sdk=sdk,
+        instruction=instruction,
+        adapter=adapter,
+        prompt_files=tuple(names),
     )

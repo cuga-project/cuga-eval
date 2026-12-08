@@ -3,8 +3,15 @@
 Runs CUGA (`CugaAgent`, function-calling mode) as an agent of [tau2-bench](https://github.com/sierra-research/tau2-bench)
 v1.0.1 (τ³-bench) on the `banking_knowledge` domain. CUGA is registered through tau2's agent registry and run with
 `tau2.run.run_domain`, the path of `tau2 run`: tau2 drives the conversation, runs every tool call CUGA makes in
-tau2's environment and grades every simulation. tau2 and CUGA run from their pinned commits, unchanged; the one runtime
-hook, `--embed-key-slot`, only sends tau2's embedder through another key slot.
+tau2's environment and grades every simulation. tau2 and CUGA run from their pinned commits, unchanged. Three tau2
+functions are replaced in the running process, each on one path only: with `--embed-key-slot`,
+`OpenAIEmbedder.__init__` sends tau2's embedder through another key slot (`cuga_tau3/embedding_route.py`); with
+`judge.py --regrade`, tau2's re-grader gets the live run's environment arguments (`_build_eval_env_kwargs`), and
+the dense pipeline factory builds its index on first use (`cuga_tau3/dense_index.py`).
+
+The older `benchmarks/tau2` adapter runs CUGA in the same process as an earlier tau2-bench revision (mock, airline,
+retail, telecom). This one runs tau2-bench v1.0.1, whose `litellm` pin conflicts with CUGA's, so CUGA runs in its own
+process and environment.
 
 ## Setup
 
@@ -30,13 +37,18 @@ Models are reached through a LiteLLM proxy. A key slot `<n>` is the pair `LITELL
 ```
 
 The reference setting, listed in `run.sh`'s header: CUGA on GLM-5.3-Flash, a gpt-5.5 user simulator at reasoning
-effort low, alltools retrieval, every task of the base split, 4 trials, seed 300, at most 120 tool calls per
-simulation, and tau2's NL-assertion judge through `--judge-key-slot`. For other models or key
+effort low, alltools retrieval, every task of the base split, 4 trials, seed 300, at most 200 messages per
+simulation (tau2's `--max-steps`), and tau2's NL-assertion judge through `--judge-key-slot`. For other models or key
 slots, pass the options again, or call `run_tau3.py` directly (`--help`).
 
+A simulation ends as tau2 ends it: the user simulator stops, or `--max-steps` cuts it and tau2 scores it 0. A CUGA
+turn that fails goes to the customer as CUGA's reply, and tau2 grades the conversation. Only a model endpoint that
+does not answer (a connection error, a timeout, a rate limit, a server error or a rejected key) makes tau2 run the
+simulation again; after `--max-retries` attempts tau2 leaves it out of pass^k. `judge.txt` reports both counts.
+
 Each run writes `runs/<name>/` (git-ignored): tau2's `results.json` (the input of `tau2 submit prepare`), tau2's
-report (`judge.txt`), one line per simulation (`summary.md`), the run's manifest, and CUGA's logs, which name the
-proxy host.
+report (`judge.txt`), one line per simulation (`summary.md`), the run's manifest, CUGA's logs, which name the
+proxy host, and each call of the local tools below with its full answer (`cuga_logs/*.local_tools.jsonl`).
 
 ## CUGA configuration
 

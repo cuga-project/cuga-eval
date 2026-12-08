@@ -24,22 +24,13 @@ config = {
     "sdk": init.get("sdk"),
     "instruction": init.get("instruction"),
     "adapter": init.get("adapter"),
+    "tool_log": init.get("tool_log"),
     "dbs": os.environ.get("CUGA_DBS_DIR"),
 }
 emit({"ev": P.EV_READY, "tools": names, "cuga_version": "fake", "history": init["history"], "config": config})
-calls_left = 0
 for raw in sys.stdin:
     message = P.decode(raw)
-    if message["op"] == P.OP_TOOL_RESULT and calls_left:
-        calls_left -= 1
-        usage = {"prompt_tokens": 30, "completion_tokens": 4}
-        emit(
-            {"ev": P.EV_TOOL_CALL, "id": "call_x_2", "name": names[0], "arguments": {"x": 2}, "usage": usage}
-        )
-        continue
     if message["op"] == P.OP_USER:
-        if message["content"] == "twice":
-            calls_left = 1
         if message["content"] == "crash":
             sys.exit(3)
         if message["content"] == "fail":

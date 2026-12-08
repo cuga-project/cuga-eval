@@ -125,16 +125,12 @@ def render_markdown(rows: list[dict[str, Any]], total: dict[str, Any], header: d
         f"**mean reward {_cell(total['mean_reward'])}** — {total['passed']}/{total['graded']} passed; "
         f"terminations {total['terminations']}; {total['duration_s']} s of simulation time.",
     ]
-    if total["terminations"].get("agent_stop"):
-        lines.append(
-            f"\n{total['terminations']['agent_stop']} simulation(s) ended at the tool-call budget "
-            "(agent_stop): graded on what had been done when it was reached."
-        )
     if total["infrastructure_errors"]:
         lines.append(
             f"\n**{total['infrastructure_errors']} of {total['simulations']} simulations did not run** "
             "(infrastructure errors). tau2 leaves them out of every metric, so the numbers above cover "
-            f"{total['graded']}. Rerun the same command with `--save-to <this run>` to complete the run."
+            f"{total['graded']}. Rerun the same command with `--save-to <this run> --auto-resume` to complete the "
+            "run."
         )
     return "\n".join(lines) + "\n"
 

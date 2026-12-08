@@ -1,6 +1,7 @@
 """judge.py: verdict comparison and leaderboard lines (no tau2), and re-grading as the live run grades."""
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -84,6 +85,57 @@ def test_render_leaderboard_flags_infrastructure_errors():
     assert "✗ simulations run (not a verify-trajs check; it counts these as run): 2 of 4" in text
     assert "(t3, t4)" in text
     assert "--save-to my_run --auto-resume" in text
+
+
+def test_the_leaderboard_block_names_the_agent_setup_retries_and_failed_turns(tmp_path):
+    (tmp_path / "cuga_tau3_manifest.json").write_text(
+        json.dumps(
+            {
+                "cuga_config": {
+                    "file": "/somewhere/cuga_config.toml",
+                    "sha256": "abcdef0123456789",
+                    "adapter": {"calculator": {}, "check_limit": {}},
+                    "prompt_files": ["instructions/a.md", "instructions/b.md"],
+                }
+            }
+        )
+    )
+    (tmp_path / "console.log").write_text(
+        "starting\n"
+        "  Retry 1/3 for task task_007: RuntimeError: worker error\n"
+        "  Retry 2/3 for task task_007: RuntimeError: worker error\n"
+        "Retry 1/3 for task task_009: TimeoutError: no event\n"
+        "a line that mentions Retry 1/3 for task task_010: but does not start with it\n"
+    )
+    logs = tmp_path / "cuga_logs"
+    logs.mkdir()
+    (logs / "task_a.0001.log").write_text(f"debug line\n{judge.FAILURE_REPLY_MARK}: empty answer\n")
+    (logs / "task_b.0002.log").write_text("debug line\n")
+    setup, events = judge.agent_setup(tmp_path), judge.run_events(tmp_path)
+    assert setup == (
+        "agent configuration cuga_config.toml (sha abcdef012345): adapter features calculator, check_limit; "
+        "instruction paragraphs instructions/a.md, instructions/b.md"
+    )
+    assert events == {"retried_attempts": ["task_007", "task_007", "task_009"], "failed_turns_replied": 1}
+    view = {
+        "domain": "banking_knowledge",
+        "entry": {"pass_1": 50.0},
+        "agent_llm": "agent-model",
+        "user_simulator": "user-model",
+        "num_trials": 4,
+        "tasks_in_run": 97,
+        "tasks_in_split": 97,
+        "checks": {"tasks": {"ok": True, "error": None}, "trials": {"ok": True, "error": None}},
+    }
+    text = judge.render_leaderboard(view, "r", setup=setup, events=events)
+    assert setup in text
+    assert (
+        "tau2 ran 3 simulation attempt(s) again after an exception (tasks task_007, task_009); 1 CUGA turn(s) "
+        "failed and went to the customer as CUGA's reply (graded)"
+    ) in text
+    assert (
+        judge.agent_setup(tmp_path / "elsewhere") is None and judge.run_events(tmp_path / "elsewhere") is None
+    )
 
 
 def test_regrade_grades_like_the_live_run(monkeypatch):

@@ -13,8 +13,8 @@
 #   user         litellm_proxy/azure/gpt-5.5 at reasoning effort low, through key slot 9
 #   retrieval    alltools as tau2 ships it; its OpenAI embedder (text-embedding-3-large) through key slot openai
 #   judge        tau2's NL-assertion judge (gpt-4.1-2025-04-14) through key slot openai
-#   run          every task of the base split, 4 trials, seed 300, at most 120 tool calls per simulation,
-#                10 simulations at a time
+#   run          every task of the base split, 4 trials, seed 300, at most 200 messages per simulation
+#                (tau2's --max-steps; a simulation it cuts scores 0), 10 simulations at a time
 # A key slot <n> is LITELLM_PROXY_API_BASE_<n> / LITELLM_PROXY_API_KEY_<n> in <repo>/.env. To use other models
 # or slots, pass the option again, for example --key-slot 3.
 #
@@ -33,7 +33,7 @@ setting=(
   --agent-llm azure/FW-GLM-5.3-Flash --key-slot 7
   --user-llm litellm_proxy/azure/gpt-5.5 --user-key-slot 9 --user-llm-args '{"reasoning_effort": "low"}'
   --retrieval-config alltools --embed-key-slot openai --judge-key-slot openai
-  --max-tool-calls 120 --num-trials 4 --seed 300 --max-concurrency 10
+  --max-steps 200 --num-trials 4 --seed 300 --max-concurrency 10
   --save-to "reference_$(date +%Y%m%d_%H%M%S)" --note "run.sh: the reference setting"
 )
 exec "$python" "$here/run_tau3.py" "${setting[@]}" "$@"

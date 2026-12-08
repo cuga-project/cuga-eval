@@ -107,3 +107,27 @@ def test_append_file_rejects_an_empty_file(tmp_path):
     path.write_text('[prompt]\nappend_file = ["base.md", "blank.md"]\n')
     with pytest.raises(cuga_config.CugaConfigError, match="blank.md is empty"):
         cuga_config.load(path)
+
+
+@pytest.mark.parametrize("name", ["../outside.md", "{outside}", "inside/../../outside.md"])
+def test_append_file_stays_inside_the_configurations_directory(tmp_path, name):
+    home = tmp_path / "config"
+    (home / "inside").mkdir(parents=True)
+    outside = tmp_path / "outside.md"
+    outside.write_text("outside-marker-6a2f\n")
+    path = home / "c.toml"
+    path.write_text(f'[prompt]\nappend_file = "{name.format(outside=outside)}"\n')
+    with pytest.raises(
+        cuga_config.CugaConfigError, match="relative path inside the configuration's directory"
+    ):
+        cuga_config.load(path)
+
+
+def test_append_file_in_a_subdirectory_is_read_and_recorded(tmp_path):
+    (tmp_path / "instructions").mkdir()
+    (tmp_path / "instructions" / "one.md").write_text("one-marker-91c4\n")
+    path = tmp_path / "c.toml"
+    path.write_text('[prompt]\nappend_file = ["instructions/one.md"]\n')
+    config = cuga_config.load(path)
+    assert config.instruction.endswith("one-marker-91c4")
+    assert config.prompt_files == ("instructions/one.md",)

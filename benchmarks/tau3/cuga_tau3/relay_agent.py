@@ -80,9 +80,9 @@ HARNESS_ENV = {
 
 _EOF = object()
 
-# The message that ends a simulation when CUGA asks for a tool call beyond its budget
-# (WorkerSpec.max_tool_calls); tau2's stop token, as its own agents use it.
-BUDGET_STOP = "###STOP### (tool-call budget reached)"
+# This process's model endpoints, for tau2's own calls (the user simulator, the NL-assertion judge, the embedder).
+# The worker does not inherit them: it gets only CUGA's, from the overrides.
+PARENT_ENDPOINT_PREFIXES = ("OPENAI_", "LITELLM_PROXY_")
 
 
 @dataclass(frozen=True)
@@ -101,7 +101,6 @@ class WorkerSpec:
     sdk: dict[str, Any] = field(default_factory=dict)  # CugaAgent arguments from the configuration's [sdk]
     instruction: Optional[str] = None  # from the configuration's [prompt]; None = worker.AGENT_INSTRUCTION
     config_path: Optional[Path] = None  # where to write the configuration CUGA loaded (first worker)
-    max_tool_calls: Optional[int] = None  # tool-call budget per simulation; None or 0 = no budget
     adapter: dict[str, Any] = field(default_factory=dict)  # the configuration's [adapter] features
 
 
@@ -111,7 +110,6 @@ class CugaRelayState(BaseModel):
     user_turns: int = 0
     tool_calls: int = 0
     replies: int = 0
-    stopped_at_budget: bool = False
 
 
 @dataclass
@@ -176,14 +174,6 @@ class CugaRelayAgent(HalfDuplexAgent[CugaRelayState]):
         event = self._next_event(self._spec.event_timeout)
         kind = event.get("ev")
         if kind == P.EV_TOOL_CALL:
-            budget = self._spec.max_tool_calls
-            if budget and state.tool_calls >= budget:
-                # The budget is spent: end the simulation instead of running the call. tau2 ends it
-                # as AGENT_STOP and grades what was done so far, like any agent that stops.
-                state.stopped_at_budget = True
-                return AssistantMessage(
-                    role="assistant", content=BUDGET_STOP, usage=event.get("usage")
-                ), state
             self._pending_call = str(event["id"])
             state.tool_calls += 1
             call = ToolCall(
@@ -213,8 +203,8 @@ class CugaRelayAgent(HalfDuplexAgent[CugaRelayState]):
 
     @classmethod
     def is_stop(cls, message: AssistantMessage) -> bool:
-        """Only the relay's own budget stop ends a simulation from the agent side."""
-        return getattr(message, "content", None) == BUDGET_STOP
+        """CUGA never ends a simulation: the user simulator does, or tau2's own limits (--max-steps, scored 0)."""
+        return False
 
     def set_seed(self, seed: int):
         # CUGA's sampling is configured by its model settings, not per call; recorded for the log.
@@ -259,6 +249,7 @@ class CugaRelayAgent(HalfDuplexAgent[CugaRelayState]):
                 "sdk": self._spec.sdk,
                 "instruction": self._spec.instruction,
                 "adapter": self._spec.adapter,
+                "tool_log": str(log_path.with_name(f"{log_path.stem}.local_tools.jsonl")),
             }
         )
         ready = self._next_event(self._spec.init_timeout)
@@ -370,8 +361,13 @@ def make_agent_factory(spec: WorkerSpec):
 
 
 def worker_env(base: dict[str, str], overrides: dict[str, str]) -> dict[str, str]:
-    """The worker's environment: the parent's, minus tau2's interpreter settings, plus ``overrides``."""
-    env = {k: v for k, v in base.items() if k not in {"VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME"}}
+    """The worker's environment: the parent's, minus tau2's interpreter settings and the parent's model endpoints
+    (``PARENT_ENDPOINT_PREFIXES``), plus ``overrides``."""
+    env = {
+        k: v
+        for k, v in base.items()
+        if k not in {"VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME"} and not k.startswith(PARENT_ENDPOINT_PREFIXES)
+    }
     env.update(overrides)
     env.setdefault("PYTHONUNBUFFERED", "1")
     return env
@@ -379,7 +375,6 @@ def worker_env(base: dict[str, str], overrides: dict[str, str]) -> dict[str, str
 
 __all__ = [
     "AGENT_NAME",
-    "BUDGET_STOP",
     "HARNESS_ENV",
     "HARNESS_MODEL_EXTRA",
     "CugaRelayAgent",
