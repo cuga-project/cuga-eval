@@ -9,8 +9,8 @@ enable_skills = false
 [prompt]  # paragraphs put after the agent instruction (cuga_tau3/worker.py AGENT_INSTRUCTION), in this order
 append_file = ["instructions/calculate.md", "instructions/decision_tools.md"]
 
-# The adapter's features, each run in the CUGA worker; a feature without its table is off.
-[adapter.calculator]          # local tool calculate: exact arithmetic and day counts
-[adapter.compare_options]     # local tool compare_options: options checked against requirements, ranked by a goal
-[adapter.check_limit]         # local tool check_limit: a counted limit or a waiting period, checked exactly
-[adapter.omit_optional_text]  # calls leave out optional free-text arguments, so the tool's default applies
+# The adapter's features, each run in the CUGA worker; a feature without its table is off
+# (cuga_tau3/cuga_config.py lists them all).
+[adapter.calculator]       # local tool calculate: exact arithmetic and day counts
+[adapter.compare_options]  # local tool compare_options: options checked against requirements, ranked by a goal
+[adapter.check_limit]      # local tool check_limit: a counted limit or a waiting period, checked exactly

@@ -12,7 +12,7 @@ from cuga_tau3 import cuga_config
 
 pytestmark = pytest.mark.sanity
 
-CONFIG_SHA256 = "804232ef7036d0ff96609f882d108d06427f04d520de17e5f1f0b8d5fef9bb15"  # pragma: allowlist secret
+CONFIG_SHA256 = "202818a5e25112dcf8a5aed3d3062fc45c3a10bed4d18e2733da7d4cfab9bda1"  # pragma: allowlist secret
 INSTRUCTION_SHA256 = (
     "f0d8b61691cf38716994f561af628475b9e3ed0eb967b7c38a38080d4c76e532"  # pragma: allowlist secret
 )
@@ -53,9 +53,4 @@ def test_the_default_configuration_is_unchanged():
         "enable_knowledge": False,
         "enable_skills": False,
     }
-    assert config.adapter == {
-        "calculator": {},
-        "compare_options": {},
-        "check_limit": {},
-        "omit_optional_text": {},
-    }
+    assert config.adapter == {"calculator": {}, "compare_options": {}, "check_limit": {}}

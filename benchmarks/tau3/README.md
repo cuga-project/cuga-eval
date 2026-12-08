@@ -45,12 +45,13 @@ proxy host.
 - three local tools that run in the CUGA worker, so tau2 never sees their calls: `calculate` (exact arithmetic and
   day counts), `compare_options` (options checked against requirements and ranked by a goal) and `check_limit` (a
   counted limit or a waiting period, checked exactly);
-- `omit_optional_text`: calls leave out optional free-text arguments, so the tool's own default applies;
 - two paragraphs after the agent instruction, on when to use the tools: `instructions/calculate.md` and
   `instructions/decision_tools.md`.
 
-Each feature is one table in the file and is off without it. Settings every run needs (timeouts, the local sandbox,
-no memory carried between simulations) are fixed in `cuga_tau3/relay_agent.py` (`HARNESS_ENV`).
+Each feature is one table in the file and is off without it. `[adapter.omit_optional_text]` (calls leave out
+optional free-text arguments, so the tool's own default applies) is available and off. Settings every run needs
+(timeouts, the local sandbox, no memory carried between simulations) are fixed in `cuga_tau3/relay_agent.py`
+(`HARNESS_ENV`).
 
 ## Tests
 
