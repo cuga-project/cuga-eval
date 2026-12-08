@@ -262,6 +262,29 @@ def usage_rows(raw: Any, parts: Any) -> Dict[str, Dict[str, Any]]:
     return rows
 
 
+# The rule ids that polisys's audit gives a check that could not be made (runtime/trace.py): a model, decision-model or
+# detector call that failed, and a hook that raised. Each has the verdict "error".
+FAILED_CHECK_IDS = ("model_call", "kev_call", "detector_call", "hook_failed")
+
+
+def failed_checks(parts: Any) -> Dict[str, int]:
+    """The policy checks of a task that could not be made, "<component>.<rule id>" -> count, from the audit. The policy
+    layer fails open: a verifier whose model call fails gives no verdict and the agent goes on, so without this count a
+    run in which a check never worked looks like any other (seen 2026-12-07: a verifier model the gateway did not serve,
+    and "verifier: calls 0" in the result). Empty with no audit (a baseline run, or the trace off)."""
+    audit = getattr(parts, "audit", None)
+    counts: Dict[str, int] = {}
+    for line in list(getattr(audit, "lines", None) or []):
+        if line.get("verdict") == "error" and line.get("rule_id") in FAILED_CHECK_IDS:
+            key = f"{line.get('component') or 'unknown'}.{line['rule_id']}"
+            counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def failed_checks_text(counts: Dict[str, int]) -> str:
+    return ", ".join(f"{name} {n}" for name, n in sorted(counts.items()))
+
+
 def component_facts(parts: Any, run_dir: Optional[Path] = None) -> Dict[str, Any]:
     """What components know after the run and the verdict records do not hold. Kept with the trajectory. The audit file is
     named relative to the run folder: an absolute path would show in the scan for paths outside the workspace."""
@@ -341,6 +364,7 @@ async def run_task(args: argparse.Namespace, adapter: BenchmarkAdapter, run_dir:
             sum(costs.usage_cost(row.get("model"), row) for row in result.usage_by_component.values()), 6
         )
         result.verdicts = parts.records()
+        result.failed_checks = failed_checks(parts)
         extra = {
             "answer": raw.answer,
             "tool_calls": raw.tool_calls,
@@ -469,6 +493,7 @@ async def run_many(tasks: List[str], adapter: BenchmarkAdapter, args: argparse.N
     env["HARNESS_SWITCH_HASH"] = shash
     sem = asyncio.Semaphore(args.jobs)
     not_graded: List[str] = []
+    checks_failed: Dict[str, Dict[str, int]] = {}  # task -> its policy checks that could not be made
 
     async def one(task: str) -> None:
         async with sem:
@@ -527,12 +552,27 @@ async def run_many(tasks: List[str], adapter: BenchmarkAdapter, args: argparse.N
             if result.score is None:
                 not_graded.append(f"{task}: {result.error}")
             shown = "no score" if result.score is None else f"score={result.score.primary:.3f}"
+            failed = ""
+            if result.failed_checks:
+                checks_failed[task] = result.failed_checks
+                failed = f" policy checks failed: {failed_checks_text(result.failed_checks)}"
             print(
-                f"{shown} {task} {result.wall_s}s ${cost:.3f} [{costs.line()}] {result.error or ''}",
+                f"{shown} {task} {result.wall_s}s ${cost:.3f} [{costs.line()}] {result.error or ''}{failed}",
                 flush=True,
             )
 
     await asyncio.gather(*(one(t) for t in todo))
+    if checks_failed:
+        total: Dict[str, int] = {}
+        for counts in checks_failed.values():
+            for name, n in counts.items():
+                total[name] = total.get(name, 0) + n
+        print(
+            f"\nWARNING: in {len(checks_failed)} of {len(todo)} tasks a policy check could not be made "
+            f"({failed_checks_text(total)}). The agent went on without it, so these results do not measure the profile "
+            "as written; the reason is in each task's audit.jsonl (verdict error).",
+            flush=True,
+        )
     if not_graded:
         print(f"\n{len(not_graded)} tasks not graded (not counted by the report):")
         for line in not_graded:
