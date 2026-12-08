@@ -433,6 +433,7 @@ class AutomationBenchAdapter:
         from cuga.policy_layer.llm import openai_json_model
 
         made = openai_json_model(model, timeout=180, max_tokens=16000)
+        made.component = component  # the name of its calls in the Langfuse trace (langfuse_trace.py)
         self.check_models.append((component, made))
         return made
 

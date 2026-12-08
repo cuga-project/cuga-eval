@@ -11,6 +11,12 @@ The decisions of the policy layer are added as events (``audit_to_trace``): one 
 and the evidence as its output. A check that could not be made (verdict ``error``: a failed model call, a failed hook) has
 the level ERROR. This needs a polisys whose audit has ``add_listener``; with an older snapshot the events are left out and
 the run says so.
+
+The model calls of the policy layer are added as generations (``models_to_trace``): one for each call of a client of
+polisys's ``llm.py`` (the verifier, the gate, the router, the notes, a final review), named ``policy model: <component>``,
+with the system and user text as its input, the answer as its output, the tokens and the time. A call that failed has the
+level ERROR and its error. This needs a polisys with ``llm.observe_calls``; with an older snapshot they are left out and
+the run says so. The prompt of a policy model holds policy text and task data: it is sent only with ``--langfuse``.
 """
 
 from __future__ import annotations
@@ -134,6 +140,84 @@ def audit_to_trace(parts: Any, client: Any = None, in_span: Any = None, under_ro
     for line in before:
         send(line)
     return len(before)
+
+
+def generation_start(start: Dict[str, Any]) -> Dict[str, Any]:
+    """The Langfuse generation of a policy model call that starts (``llm.observe_calls``)."""
+    component = start.get("component") or "unnamed"
+    parameters = {k: start[k] for k in ("temperature", "max_tokens") if start.get(k) is not None}
+    return {
+        "name": f"policy model: {component}",
+        "as_type": "generation",
+        "model": start.get("model"),
+        "input": [
+            {"role": "system", "content": start.get("system") or ""},
+            {"role": "user", "content": start.get("user") or ""},
+        ],
+        "model_parameters": parameters,
+        "metadata": {"component": component},
+    }
+
+
+def generation_end(end: Dict[str, Any]) -> Dict[str, Any]:
+    """What the end of the call adds to its generation."""
+    error = end.get("error")
+    return {
+        "output": end.get("answer") or "",
+        "usage_details": {"input": end.get("input_tokens") or 0, "output": end.get("output_tokens") or 0},
+        "level": "ERROR" if error else None,
+        "status_message": str(error)[:300] if error else None,
+    }
+
+
+def models_to_trace(llm: Any = None, client: Any = None, in_span: Any = None, under_root: Any = None) -> bool:
+    """Send each model call of the policy layer to the task's trace as a generation, from now on. True when the calls are
+    watched; False when nothing is traced (no ``--langfuse``, no open task trace, a polisys with no ``observe_calls``).
+    Call it inside ``task_trace``, before ``build_runtime``: a component may call its model while the runtime is built.
+
+    A generation goes under the observation that is current where the call is made, or under the task's root where none
+    is (as the events of ``audit_to_trace``). ``llm`` (the module), ``client``, ``in_span`` and ``under_root`` are for
+    tests."""
+    if client is None and not os.environ.get("LANGFUSE_PUBLIC_KEY"):
+        return False
+    try:
+        if llm is None:
+            from cuga.policy_layer import llm  # polisys under the name the snapshot gives it
+        if not hasattr(llm, "observe_calls"):
+            print(
+                "langfuse: this polisys has no observe_calls, so policy model calls are not in the trace",
+                flush=True,
+            )
+            return False
+        if client is None:
+            from langfuse import get_client
+
+            client = get_client()
+        in_span = in_span or _in_span
+        if not client.get_current_trace_id():
+            return False  # no task trace is open: a generation would start a trace of its own
+        under_root = under_root or _root_context()
+    except Exception as exc:  # noqa: BLE001 - tracing never changes a run
+        print(f"langfuse: policy model calls not traced: {exc}", flush=True)
+        return False
+
+    def observer(start: Dict[str, Any]) -> Any:
+        if in_span():
+            obs = client.start_observation(**generation_start(start))
+        else:
+            with under_root():
+                obs = client.start_observation(**generation_start(start))
+
+        def ended(end: Dict[str, Any]) -> None:
+            try:
+                obs.update(**generation_end(end))
+            finally:
+                obs.end()
+
+        return ended
+
+    llm.observe_calls(observer)  # polisys warns once about an observer that raises, and the call goes on
+    return True
 
 
 class TaskTrace:

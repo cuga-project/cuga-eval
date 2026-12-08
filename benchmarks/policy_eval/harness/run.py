@@ -329,10 +329,11 @@ async def run_task(args: argparse.Namespace, adapter: BenchmarkAdapter, run_dir:
             result.package_version or ""
         )  # the audit lines name the same version as the result
         ctx.out_dir = run_dir / "work" / safe_name(task)  # the task's own folder: audit.jsonl goes here
-        parts = build_runtime(cfg, pkg, ctx)
-        from policy_eval.harness.langfuse_trace import audit_to_trace
+        from policy_eval.harness.langfuse_trace import audit_to_trace, models_to_trace
 
-        audit_to_trace(parts)  # with --langfuse: each policy decision is an event of the task's trace
+        models_to_trace()  # with --langfuse: each model call of the policy layer is a generation of the task's trace
+        parts = build_runtime(cfg, pkg, ctx)
+        audit_to_trace(parts)  # and each policy decision is an event of it
         raw = await adapter.run(parts, ctx, agent_timeout(args.timeout, adapter))
         result.error = raw.error
         result.usage_by_component = usage_rows(raw, parts)

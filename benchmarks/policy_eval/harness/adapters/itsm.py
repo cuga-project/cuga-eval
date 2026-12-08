@@ -109,10 +109,12 @@ def _finish_review_hook(ctx: "RunContext", run_dir: Path) -> Any:
     if options.get("check_values"):
         allowed = _allowed_values(ctx.tool_specs or [])
         options["allowed_values"] = lambda tool: allowed.get(tool, {})
+    review_model = openai_json_model(model, timeout=180, max_tokens=16000)
+    review_model.component = "finish_review"  # its name in the Langfuse trace (langfuse_trace.py)
     try:
         return FinishReviewHooks(
             ctx.request,
-            openai_json_model(model, timeout=180, max_tokens=16000),
+            review_model,
             is_write_tool,
             audit=audit,
             policy_fn=lambda: ctx.system_prompt or "",

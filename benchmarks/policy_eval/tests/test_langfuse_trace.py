@@ -160,3 +160,119 @@ def test_a_trace_that_fails_never_fails_a_decision_and_says_so_once(capsys):
     audit.write(ALLOW)
     audit.write(FAILED)
     assert capsys.readouterr().out.count("was not traced") == 1 and len(audit.lines) == 2
+
+
+# -- the model calls of the policy layer ------------------------------------------------------------------------------
+
+START = {
+    "model": "m/small",
+    "component": "verifier",
+    "system": "the rules",
+    "user": "the write",
+    "temperature": 0,
+    "max_tokens": None,
+}
+END = {"answer": '{"ok": true}', "error": None, "input_tokens": 11, "output_tokens": 3, "ms": 40}
+
+
+class Llm:
+    """The part of polisys's llm.py that the harness uses."""
+
+    def __init__(self):
+        self.observers = []
+
+    def observe_calls(self, observer):
+        self.observers.append(observer)
+
+    def call(self, start, end):
+        for done in [o(dict(start)) for o in self.observers]:
+            done(dict(end))
+
+
+class Obs:
+    def __init__(self, log, kw):
+        self.log = log
+        log.append(("start", kw))
+
+    def update(self, **kw):
+        self.log.append(("update", kw))
+
+    def end(self):
+        self.log.append(("end", {}))
+
+
+class GenClient(Client):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.log = []
+
+    def start_observation(self, **kw):
+        return Obs(self.log, kw)
+
+
+def test_a_model_call_is_a_generation_named_by_its_component_with_prompt_answer_and_tokens():
+    llm, client = Llm(), GenClient()
+    assert lt.models_to_trace(llm=llm, client=client, in_span=lambda: True) is True
+    llm.call(START, END)
+    (_, start), (_, update), last = client.log
+    assert (
+        start["name"] == "policy model: verifier"
+        and start["as_type"] == "generation"
+        and start["model"] == "m/small"
+    )
+    assert start["input"] == [
+        {"role": "system", "content": "the rules"},
+        {"role": "user", "content": "the write"},
+    ]
+    assert start["model_parameters"] == {"temperature": 0}  # a parameter that is not set is left out
+    assert update == {
+        "output": '{"ok": true}',
+        "usage_details": {"input": 11, "output": 3},
+        "level": None,
+        "status_message": None,
+    }
+    assert last == ("end", {})
+
+
+def test_a_model_call_that_failed_is_an_error_generation_and_a_model_nobody_named_is_unnamed():
+    llm, client = Llm(), GenClient()
+    lt.models_to_trace(llm=llm, client=client, in_span=lambda: True)
+    llm.call({**START, "component": None}, {**END, "answer": "", "error": "NotFoundError: no such model"})
+    assert client.log[0][1]["name"] == "policy model: unnamed"
+    assert (
+        client.log[1][1]["level"] == "ERROR"
+        and client.log[1][1]["status_message"] == "NotFoundError: no such model"
+    )
+    assert client.log[2] == ("end", {})  # a failed call is ended too
+
+
+def test_a_model_call_made_where_no_observation_is_current_starts_under_the_root_of_the_task():
+    llm, client, state = Llm(), GenClient(), {"root": False}
+    seen: List[bool] = []
+    client.start_observation = lambda **kw: seen.append(state["root"]) or Obs(client.log, kw)
+
+    @contextmanager
+    def under_root():
+        state["root"] = True
+        try:
+            yield
+        finally:
+            state["root"] = False
+
+    lt.models_to_trace(llm=llm, client=client, in_span=lambda: False, under_root=under_root)
+    llm.call(START, END)
+    assert seen == [True] and state["root"] is False
+
+
+def test_model_calls_are_not_watched_without_langfuse_without_an_open_trace_or_with_an_older_polisys(
+    monkeypatch, capsys
+):
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    llm = Llm()
+    assert lt.models_to_trace(llm=llm) is False  # no --langfuse
+    assert (
+        lt.models_to_trace(llm=llm, client=GenClient(trace_id=None)) is False
+    )  # it would start a trace of its own
+    assert not llm.observers
+    assert lt.models_to_trace(llm=SimpleNamespace(), client=GenClient()) is False
+    assert "no observe_calls" in capsys.readouterr().out
