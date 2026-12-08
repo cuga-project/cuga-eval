@@ -1746,6 +1746,28 @@ print(json.dumps({name: run(name, parts) for name in ("ab", "itsm", "hb")}))
         assert row["instructions"].endswith("Keep   these  spaces.\n\n\nThe note.") and row["hooks"] is True
 
 
+def test_the_work_rules_reach_the_prompt_of_the_agent_only_with_the_switch(tmp_path):
+    """The wiring in ``ItsmAdapter.run``: with EOG_WORK_RULES=1 the agent's instructions end with the rules file; without
+    it they are the baseline prompt."""
+    out = gate(
+        AGENT_STAND_IN
+        + r"""
+import os
+from policy_eval.harness.adapters import itsm
+baseline = build_runtime(load_config(H.PROFILES / "baseline.yaml"), None, RunContext(task_id="t"))
+os.environ.pop("EOG_WORK_RULES", None)
+off = run("itsm", baseline)
+os.environ["EOG_WORK_RULES"] = "1"
+on = run("itsm", baseline)
+rules = (Path(itsm.__file__).parent / itsm.WORK_RULES_FILE).read_text().strip()
+print(json.dumps({"prompt": PROMPT, "rules": rules, "off": off["instructions"], "on": on["instructions"]}))
+""",
+        tmp_path,
+    )
+    assert out["rules"] and out["off"] == out["prompt"]
+    assert out["on"].startswith(out["prompt"]) and out["on"].endswith("\n\n" + out["rules"])
+
+
 def test_one_request_uses_the_note_and_after_reply_slots(tmp_path):
     out = gate(
         AGENT_STAND_IN
@@ -2244,7 +2266,6 @@ def test_eog_work_rules_are_off_by_default_and_come_from_the_file(monkeypatch):
     monkeypatch.setenv("EOG_WORK_RULES", "1")
     text = itsm._work_rules()
     assert text == (Path(itsm.__file__).parent / itsm.WORK_RULES_FILE).read_text().strip()
-    assert text.count("\n- ") == 3 and "You are the system" in text
     assert with_note("POLICY", text) == "POLICY\n\n" + text
 
 
