@@ -77,6 +77,24 @@ def _tool_search_settings() -> Dict[str, Any]:
     return out
 
 
+WORK_RULES_FILE = "eog_work_rules.md"
+
+
+def _work_rules() -> str:
+    """EOG_WORK_RULES=1 (experiment, off by default): the working rules of ``eog_work_rules.md`` next to this file,
+    appended after the task's policy in the system prompt. The file holds one rule: every value the request states goes
+    into a field of a record that is written. It names no task, record or value of the benchmark. Without the switch the
+    prompt is unchanged.
+
+    What was measured (2026-12-07, 157 tasks, 3 trials) is a first wording with three rules, kept in commit 893ff8b: no
+    gain by the rule written before the run, and a loss on the control sets that the logs trace to its second and third
+    rules (a step the policy calls automatic is done by the agent; a missing precondition is added). Those two are left
+    out until a narrower wording is measured. The remaining rule has not been run on its own."""
+    if os.environ.get("EOG_WORK_RULES") != "1":
+        return ""
+    return (Path(__file__).parent / WORK_RULES_FILE).read_text().strip()
+
+
 def _finish_review_hook(ctx: "RunContext", run_dir: Path) -> Any:
     """EOG_FINISH_REVIEW=1 (experiment, off by default): one review when the agent first wants to finish (polisys
     ``experimental/finish/finish_review.py``). A model compares the request with the calls the agent made and its reply,
@@ -236,6 +254,9 @@ class ItsmAdapter:
             bench_tools = actions.wrap(bench_tools)
         elif actions is not None and actions.prompt_text():
             note = f"{note}\n\n{actions.prompt_text()}" if note else actions.prompt_text()
+        rules = _work_rules()
+        if rules:
+            note = f"{note}\n\n{rules}" if note else rules
         agent = CugaAgent(
             tool_provider=AppToolsProvider(
                 agent_tools(parts, bench_tools, self.log, turns, live),
