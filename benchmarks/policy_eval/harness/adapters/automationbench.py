@@ -481,8 +481,9 @@ class AutomationBenchAdapter:
     def _hooks(self, parts: "RuntimeParts") -> Dict[str, Any]:
         """The policy layer's hooks, plus experimental polisys hooks, each behind a switch that is off by default:
         AB_SHOW_RECORDS (data overview), AB_DECISION_CHECK / AB_ONE_MESSAGE (decision check, one-message hold),
-        AB_FINISH_REVIEW (final review) and AB_RULES_FILE=<dir> (the task's given rules in the rule format; AB_RULES_MODE
-        picks the layers, default plain,every,clear3,ownnote). AB_SHOW_RECORDS=pick shows an index of the records in
+        AB_NO_PROGRESS=<n> (a note after n failed or empty calls in a row of one tool), AB_FINISH_REVIEW (final review;
+        AB_FINISH_POLICY_QUOTES also keeps items quoted from the found policy) and AB_RULES_FILE=<dir> (the task's given
+        rules in the rule format; AB_RULES_MODE picks the layers, default plain,every,clear3,ownnote). AB_SHOW_RECORDS=pick shows an index of the records in
         place of the records themselves. AB_POLICY_TEXT_INTAKE=1: with no rules file, the checks read the rules the
         live intake found."""
         kw = hooks_kwarg(parts)
@@ -557,6 +558,24 @@ class AutomationBenchAdapter:
                 audit=lambda e: dlog.open("a").write(json.dumps(e, default=str) + "\n"),
             )
             kw = {"hooks": list(kw.get("hooks") or []) + [check]}
+        if os.environ.get("AB_NO_PROGRESS"):
+            # experiment, off by default: a note to the agent after AB_NO_PROGRESS calls in a row of the same tool that
+            # failed or found nothing (code only, once per tool); polisys experimental/guidance/no_progress.py
+            repeats = int(os.environ["AB_NO_PROGRESS"])
+            if repeats < 2:
+                raise ValueError(f"AB_NO_PROGRESS={repeats}: use the number of calls in a row, 2 or more")
+            from cuga.policy_layer.experimental.guidance.no_progress import NoProgressHooks
+
+            nlog = Path(self.run_dir) / ".cuga" / self.task_id / "no_progress.jsonl"
+            nlog.parent.mkdir(parents=True, exist_ok=True)
+            guard = NoProgressHooks(
+                repeats=repeats, audit=lambda e: nlog.open("a").write(json.dumps(e, default=str) + "\n")
+            )
+            kw = {"hooks": list(kw.get("hooks") or []) + [guard]}
+        if os.environ.get("AB_FINISH_POLICY_QUOTES") and not os.environ.get("AB_FINISH_REVIEW"):
+            raise ValueError(
+                "AB_FINISH_POLICY_QUOTES=1 is an option of the final review: set AB_FINISH_REVIEW=1 too"
+            )
         if os.environ.get(
             "AB_FINISH_REVIEW"
         ):  # experiment, off by default: one quote-checked review before the reply
@@ -575,6 +594,9 @@ class AutomationBenchAdapter:
                 policy_fn=policy_text,
                 # experiment, off by default: a skip based on the record's own data stands; no write a rule forbids
                 **({"narrow": True} if os.environ.get("AB_FINISH_REVIEW_NARROW") else {}),
+                # experiment, off by default: also keep a review item whose quote is a sentence of the found company
+                # policy, not only of the request (needs a polisys whose FinishReviewHooks has policy_quotes)
+                **({"policy_quotes": True} if os.environ.get("AB_FINISH_POLICY_QUOTES") else {}),
             )
             kw = {"hooks": list(kw.get("hooks") or []) + [review]}
         folder = os.environ.get("AB_RULES_FILE")
