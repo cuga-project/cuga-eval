@@ -82,14 +82,18 @@ WORK_RULES_FILE = "eog_work_rules.md"
 
 def _work_rules() -> str:
     """EOG_WORK_RULES=1 (experiment, off by default): the working rules of ``eog_work_rules.md`` next to this file,
-    appended after the task's policy in the system prompt. The file holds one rule: every value the request states goes
-    into a field of a record that is written. It names no task, record or value of the benchmark. Without the switch the
+    appended after the task's policy in the system prompt. The file holds three rules: every value the request states
+    goes into a field of a record that is written; a consequence the policy calls automatic is done by the agent when
+    its own write is the event; a name is matched to an existing record under a close name before anything is created,
+    and a missing precondition is added. It names no task, record or value of the benchmark. Without the switch the
     prompt is unchanged.
 
-    What was measured (2026-12-07, 157 tasks, 3 trials) is a first wording with three rules, kept in commit 893ff8b: no
-    gain by the rule written before the run, and a loss on the control sets that the logs trace to its second and third
-    rules (a step the policy calls automatic is done by the agent; a missing precondition is added). Those two are left
-    out until a narrower wording is measured. The remaining rule has not been run on its own."""
+    Measured against no rules in alternating runs (2026-12-10, DeepSeek 4.1 Flash, 3 trials, in-sample): policy sets
+    (87 tasks) 61.3% against 55.2% strict pass, +6.1 with 2 SE = 5.7; control sets (70 tasks) 68.1% against 66.2%, no
+    harm in strict pass or partial score. Known side effect: on the ITSM control set the agent links an SLA to
+    incidents it creates (11 calls in 3 trials against 0), which no request there asks for; the pass rate did not drop.
+    The first wording of the second and third rules is in commit 893ff8b; the first rule alone (commit f5a29dd) showed
+    no gain on the control sets and was not run against no rules on the policy sets in the same hours."""
     if os.environ.get("EOG_WORK_RULES") != "1":
         return ""
     return (Path(__file__).parent / WORK_RULES_FILE).read_text().strip()
