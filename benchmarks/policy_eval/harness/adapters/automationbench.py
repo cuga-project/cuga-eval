@@ -325,6 +325,12 @@ class AutomationBenchAdapter:
         system = "\n\n".join(m["content"] for m in task["prompt"] if m["role"] == "system")
         user = "\n\n".join(m["content"] for m in task["prompt"] if m["role"] == "user")
         fns = bench.toolset_functions(self.toolset, task["info"])  # imports the tool and schema modules first
+        # AB_LISTING_TOOLSET (off by default): the polisys listing, the records index and the decision check read the
+        # world with this tool set (e.g. "full"), not with the agent's. With the task tool list (AB_TOOLSET=limited_zapier)
+        # the agent's tools often cannot list records, so the listing found no records in many tasks. The agent's tools
+        # do not change.
+        listing_toolset = os.environ.get("AB_LISTING_TOOLSET")
+        lfns = bench.toolset_functions(listing_toolset, task["info"]) if listing_toolset else None
         task_time = ((task["info"].get("initial_state") or {}).get("meta") or {}).get("current_time")
         fix = None
         if task_time and os.environ.get("AB_WORLD_CLOCK", "1") != "0":
@@ -336,7 +342,11 @@ class AutomationBenchAdapter:
         if fix:
             fix(self.world)
             fns = [_after(fn, lambda: fix(self.world)) for fn in fns]
-        self.fns = fns  # AB_SHOW_RECORDS reads the world with them
+            if lfns is not None:
+                lfns = [_after(fn, lambda: fix(self.world)) for fn in lfns]
+        if lfns is None:
+            lfns = fns
+        self.fns = lfns  # the listing, AB_SHOW_RECORDS and the decision check read the world with them
         self.request_text = "\n\n".join(m["content"] for m in task["prompt"] if m["role"] == "user")
         self.tools = [bench.make_tool(fn, self.world, self.log) for fn in fns]
         self.app_by_tool = {fn.__name__: bench.tool_app(fn) for fn in fns}
@@ -358,7 +368,7 @@ class AutomationBenchAdapter:
             from .automationbench_listing import list_world
 
             world = self.world
-            extra["data_list"] = lambda: list_world(fns, world, bench.tool_app, is_write_tool)[0]
+            extra["data_list"] = lambda: list_world(lfns, world, bench.tool_app, is_write_tool)[0]
         if "tool_apps" in getattr(
             RunContext, "__dataclass_fields__", {}
         ):  # notes.read_first: which app each tool is
