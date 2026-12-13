@@ -253,6 +253,18 @@ def check_usage(models: List[Any]) -> Dict[str, Dict[str, Any]]:
     return rows
 
 
+def _extra_tools(log: List[Dict[str, Any]], now: str = "") -> List[Any]:
+    """Agent tools behind a switch, off by default: AB_CALC_TOOL=1 adds the calculator (helpers/calc_tool.py). ``now``:
+    the world's time, so the calculator's now() and today() match the apps' clock."""
+    if not os.environ.get("AB_CALC_TOOL"):
+        return []
+    from helpers.calc_tool import calc_tool
+
+    from .base import logged_tools
+
+    return logged_tools([calc_tool(now)], log)
+
+
 def _with_agent_rules(system: str) -> str:
     """Add the instruction files whose flag is set. Added to the agent's instructions only; policy checks do not read
     them as policy."""
@@ -405,7 +417,9 @@ class AutomationBenchAdapter:
 
         turns: List[Dict[str, Any]] = []
         live: List[Dict[str, Any]] = []
-        tools = agent_tools(parts, self.tools, self.log, turns, live)
+        tools = agent_tools(parts, self.tools, self.log, turns, live) + _extra_tools(
+            self.log, str(self.world.meta.current_time or "").replace("Z", "+00:00")
+        )
         if os.environ.get(
             "AB_TOOL_SCHEMA_COMPACT"
         ):  # experiment, off by default: fewer tokens per model call
