@@ -3,7 +3,8 @@
 ## Benchmark adapters
 
 - An adapter (`benchmarks/policy_eval/harness/adapters/`, `benchmarks/<bench>/`) may add general instructions for its benchmark, such as how to work with spreadsheets or when to read a procedure. Each instruction must hold for every task of that benchmark.
-- Put such instructions in a file next to the adapter, behind a flag that is off by default, so a run can measure them.
+- Put such instructions in a file next to the adapter, behind a flag, so a run can measure them. The flag is off by default.
+- The flag may be on by default after a run measured it: the agent with and without it, paired per task, under a decision rule written before the run. The flag must win by that rule and pass the no-harm check (≥ −2 × SE, as below). A run must still be able to turn it off, and the PR that makes it the default reports the run.
 - No branches on task IDs, and no text from a task, its data or its grader.
 
 ## No overfitting to benchmarks
