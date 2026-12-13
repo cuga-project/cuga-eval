@@ -16,3 +16,5 @@ Variants of a best profile, made for one measured question. They are not best pr
 | `ab-sf-data-dsv41flash-report-datamap` | `ab-sf-data-dsv41flash-report-norb` | Adds `sources.data_map`: the brief says where records exist |
 | `itsm-rules-cb` | `itsm-rules` | The verifier under the model name that CurveBender serves (`gpt-oss-120b`), for runs whose `--proxy` forwards to that gateway; `itsm-rules` names `aws/gpt-oss-120b`, which it answers with 404 |
 | `itsm-rules-dsv41flash` | `itsm-rules` | DeepSeek-V4.1-Flash as the verifier of a DeepSeek-V4.1-Flash agent (one model does the task and checks its writes), next to `itsm-rules-cb` |
+| `ab-levels-b1-wait300` | `ab-levels-b1-wait` | The first model call waits up to 300 s, not 120 s, for the rules the listing finds (`sources.listing_wait: 300`); 2026-12-08 run of all 600 AutomationBench tasks |
+| `ab-levels-b1-wait300-authority` | `ab-levels-b1-wait300` | The listing's authority fields (`authority.listing_authority`): record notes apart from the rules, proposals not in force; the base arm of 2026-12-10/11. Needs a polisys with that key |

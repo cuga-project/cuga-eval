@@ -588,6 +588,8 @@ def _no_check_switches(monkeypatch):
         "AB_ONE_MESSAGE",
         "AB_FINISH_REVIEW",
         "AB_RULES_FILE",
+        "AB_NO_PROGRESS",
+        "AB_FINISH_POLICY_QUOTES",
     ):
         monkeypatch.delenv(switch, raising=False)
 
@@ -606,6 +608,25 @@ def test_with_the_intake_switch_a_profile_without_the_intake_stops_at_setup(tmp_
         adapter._hooks(SimpleNamespace(hooks=[], components={"intake": SimpleNamespace()}))
     intake = SimpleNamespace(found_policy_text=lambda: "")
     assert adapter._hooks(SimpleNamespace(hooks=[], components={"intake": intake})) == {}
+
+
+def test_a_switch_with_a_wrong_value_or_without_its_check_stops_at_setup(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters.automationbench import AutomationBenchAdapter
+
+    _no_check_switches(monkeypatch)
+    monkeypatch.delenv("AB_POLICY_TEXT_INTAKE", raising=False)
+    adapter = AutomationBenchAdapter(run_dir=tmp_path)
+    adapter.task_id = "t"
+    parts = SimpleNamespace(hooks=[], components={})
+    monkeypatch.setenv("AB_FINISH_POLICY_QUOTES", "1")  # an option of the final review, which is off
+    with pytest.raises(ValueError, match="set AB_FINISH_REVIEW=1 too"):
+        adapter._hooks(parts)
+    monkeypatch.delenv("AB_FINISH_POLICY_QUOTES")
+    monkeypatch.setenv("AB_NO_PROGRESS", "1")
+    with pytest.raises(ValueError, match="2 or more"):
+        adapter._hooks(parts)
 
 
 def test_without_the_intake_switch_nothing_changes(tmp_path, monkeypatch):

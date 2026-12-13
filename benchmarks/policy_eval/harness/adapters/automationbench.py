@@ -253,6 +253,18 @@ def check_usage(models: List[Any]) -> Dict[str, Dict[str, Any]]:
     return rows
 
 
+def _extra_tools(log: List[Dict[str, Any]], now: str = "") -> List[Any]:
+    """Agent tools behind a switch, off by default: AB_CALC_TOOL=1 adds the calculator (helpers/calc_tool.py). ``now``:
+    the world's time, so the calculator's now() and today() match the apps' clock."""
+    if not os.environ.get("AB_CALC_TOOL"):
+        return []
+    from helpers.calc_tool import calc_tool
+
+    from .base import logged_tools
+
+    return logged_tools([calc_tool(now)], log)
+
+
 def _with_agent_rules(system: str) -> str:
     """Add the instruction files whose flag is set. Added to the agent's instructions only; policy checks do not read
     them as policy."""
@@ -325,6 +337,12 @@ class AutomationBenchAdapter:
         system = "\n\n".join(m["content"] for m in task["prompt"] if m["role"] == "system")
         user = "\n\n".join(m["content"] for m in task["prompt"] if m["role"] == "user")
         fns = bench.toolset_functions(self.toolset, task["info"])  # imports the tool and schema modules first
+        # AB_LISTING_TOOLSET (off by default): the polisys listing, the records index and the decision check read the
+        # world with this tool set (e.g. "full"), not with the agent's. With the task tool list (AB_TOOLSET=limited_zapier)
+        # the agent's tools often cannot list records, so the listing found no records in many tasks. The agent's tools
+        # do not change.
+        listing_toolset = os.environ.get("AB_LISTING_TOOLSET")
+        lfns = bench.toolset_functions(listing_toolset, task["info"]) if listing_toolset else None
         task_time = ((task["info"].get("initial_state") or {}).get("meta") or {}).get("current_time")
         fix = None
         if task_time and os.environ.get("AB_WORLD_CLOCK", "1") != "0":
@@ -336,7 +354,11 @@ class AutomationBenchAdapter:
         if fix:
             fix(self.world)
             fns = [_after(fn, lambda: fix(self.world)) for fn in fns]
-        self.fns = fns  # AB_SHOW_RECORDS reads the world with them
+            if lfns is not None:
+                lfns = [_after(fn, lambda: fix(self.world)) for fn in lfns]
+        if lfns is None:
+            lfns = fns
+        self.fns = lfns  # the listing, AB_SHOW_RECORDS and the decision check read the world with them
         self.request_text = "\n\n".join(m["content"] for m in task["prompt"] if m["role"] == "user")
         self.tools = [bench.make_tool(fn, self.world, self.log) for fn in fns]
         self.app_by_tool = {fn.__name__: bench.tool_app(fn) for fn in fns}
@@ -358,7 +380,7 @@ class AutomationBenchAdapter:
             from .automationbench_listing import list_world
 
             world = self.world
-            extra["data_list"] = lambda: list_world(fns, world, bench.tool_app, is_write_tool)[0]
+            extra["data_list"] = lambda: list_world(lfns, world, bench.tool_app, is_write_tool)[0]
         if "tool_apps" in getattr(
             RunContext, "__dataclass_fields__", {}
         ):  # notes.read_first: which app each tool is
@@ -395,7 +417,9 @@ class AutomationBenchAdapter:
 
         turns: List[Dict[str, Any]] = []
         live: List[Dict[str, Any]] = []
-        tools = agent_tools(parts, self.tools, self.log, turns, live)
+        tools = agent_tools(parts, self.tools, self.log, turns, live) + _extra_tools(
+            self.log, str(self.world.meta.current_time or "").replace("Z", "+00:00")
+        )
         if os.environ.get(
             "AB_TOOL_SCHEMA_COMPACT"
         ):  # experiment, off by default: fewer tokens per model call
@@ -457,8 +481,9 @@ class AutomationBenchAdapter:
     def _hooks(self, parts: "RuntimeParts") -> Dict[str, Any]:
         """The policy layer's hooks, plus experimental polisys hooks, each behind a switch that is off by default:
         AB_SHOW_RECORDS (data overview), AB_DECISION_CHECK / AB_ONE_MESSAGE (decision check, one-message hold),
-        AB_FINISH_REVIEW (final review) and AB_RULES_FILE=<dir> (the task's given rules in the rule format; AB_RULES_MODE
-        picks the layers, default plain,every,clear3,ownnote). AB_SHOW_RECORDS=pick shows an index of the records in
+        AB_NO_PROGRESS=<n> (a note after n failed or empty calls in a row of one tool), AB_FINISH_REVIEW (final review;
+        AB_FINISH_POLICY_QUOTES also keeps items quoted from the found policy) and AB_RULES_FILE=<dir> (the task's given
+        rules in the rule format; AB_RULES_MODE picks the layers, default plain,every,clear3,ownnote). AB_SHOW_RECORDS=pick shows an index of the records in
         place of the records themselves. AB_POLICY_TEXT_INTAKE=1: with no rules file, the checks read the rules the
         live intake found."""
         kw = hooks_kwarg(parts)
@@ -533,6 +558,24 @@ class AutomationBenchAdapter:
                 audit=lambda e: dlog.open("a").write(json.dumps(e, default=str) + "\n"),
             )
             kw = {"hooks": list(kw.get("hooks") or []) + [check]}
+        if os.environ.get("AB_NO_PROGRESS"):
+            # experiment, off by default: a note to the agent after AB_NO_PROGRESS calls in a row of the same tool that
+            # failed or found nothing (code only, once per tool); polisys experimental/guidance/no_progress.py
+            repeats = int(os.environ["AB_NO_PROGRESS"])
+            if repeats < 2:
+                raise ValueError(f"AB_NO_PROGRESS={repeats}: use the number of calls in a row, 2 or more")
+            from cuga.policy_layer.experimental.guidance.no_progress import NoProgressHooks
+
+            nlog = Path(self.run_dir) / ".cuga" / self.task_id / "no_progress.jsonl"
+            nlog.parent.mkdir(parents=True, exist_ok=True)
+            guard = NoProgressHooks(
+                repeats=repeats, audit=lambda e: nlog.open("a").write(json.dumps(e, default=str) + "\n")
+            )
+            kw = {"hooks": list(kw.get("hooks") or []) + [guard]}
+        if os.environ.get("AB_FINISH_POLICY_QUOTES") and not os.environ.get("AB_FINISH_REVIEW"):
+            raise ValueError(
+                "AB_FINISH_POLICY_QUOTES=1 is an option of the final review: set AB_FINISH_REVIEW=1 too"
+            )
         if os.environ.get(
             "AB_FINISH_REVIEW"
         ):  # experiment, off by default: one quote-checked review before the reply
@@ -551,6 +594,9 @@ class AutomationBenchAdapter:
                 policy_fn=policy_text,
                 # experiment, off by default: a skip based on the record's own data stands; no write a rule forbids
                 **({"narrow": True} if os.environ.get("AB_FINISH_REVIEW_NARROW") else {}),
+                # experiment, off by default: also keep a review item whose quote is a sentence of the found company
+                # policy, not only of the request (needs a polisys whose FinishReviewHooks has policy_quotes)
+                **({"policy_quotes": True} if os.environ.get("AB_FINISH_POLICY_QUOTES") else {}),
             )
             kw = {"hooks": list(kw.get("hooks") or []) + [review]}
         folder = os.environ.get("AB_RULES_FILE")

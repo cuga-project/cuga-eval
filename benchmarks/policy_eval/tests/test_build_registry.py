@@ -188,6 +188,21 @@ def test_registry_file_has_the_agreed_entries():
     assert not any(e["path"].startswith("/") for e in reg["sets"]), "a machine path in the registry file"
 
 
+def test_the_full_set_has_every_public_task_once_and_holds_the_other_sets():
+    reg = br.load_registry()
+    by_id = {e["id"]: e for e in reg["sets"]}
+    full = br.task_ids(by_id["ab-full600"])  # a fixed list: 100 tasks of each of the 6 domains
+    assert len(full) == len(set(full)) == by_id["ab-full600"]["n"] == 600
+    assert by_id["ab-full600"]["status"] == "tuning"
+    assert Counter(t.split(".")[0] for t in full) == {
+        "sales": 100, "marketing": 100, "finance": 100, "hr": 100, "operations": 100, "support": 100
+    }  # fmt: skip
+    for set_id in ("ab-policy-rep178", "ab-policy-heldout-levels90"):
+        assert set(br.task_ids(by_id[set_id])) <= set(full), set_id
+    untouched = json.loads(br.resolve(by_id["ab-full600"]["path"]).read_text())["untouched"]
+    assert set(untouched) <= set(full)
+
+
 def test_a_union_set_keeps_at_least_the_runs_of_its_parts(monkeypatch):
     monkeypatch.setattr(br, "UNIONS", {"whole": ("a", "b")})
     entries = [
