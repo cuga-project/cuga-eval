@@ -82,18 +82,25 @@ WORK_RULES_FILE = "eog_work_rules.md"
 
 def _work_rules() -> str:
     """EOG_WORK_RULES=1 (experiment, off by default): the working rules of ``eog_work_rules.md`` next to this file,
-    appended after the task's policy in the system prompt. The file holds three rules: every value the request states
-    goes into a field of a record that is written; a consequence the policy calls automatic is done by the agent when
-    its own write is the event; a name is matched to an existing record under a close name before anything is created,
-    and a missing precondition is added. It names no task, record or value of the benchmark. Without the switch the
-    prompt is unchanged.
+    appended after the task's policy in the system prompt. The file holds six rules: which records a request means;
+    every value the request states goes into a field of a record that is written; values and conditions the policy
+    sets; a consequence the policy calls automatic is done by the agent when its own write is the event; a name is
+    matched to an existing record under a close name before anything is created, and a missing precondition is added;
+    an action the policy forbids is not done, and the rest of the request is. It names no task, record or value of
+    the benchmark. Without the switch the prompt is unchanged.
 
-    Measured against no rules in alternating runs (2026-12-10, DeepSeek 4.1 Flash, 3 trials, in-sample): policy sets
-    (87 tasks) 61.3% against 55.2% strict pass, +6.1 with 2 SE = 5.7; control sets (70 tasks) 68.1% against 66.2%, no
-    harm in strict pass or partial score. Known side effect: on the ITSM control set the agent links an SLA to
-    incidents it creates (11 calls in 3 trials against 0), which no request there asks for; the pass rate did not drop.
-    The first wording of the second and third rules is in commit 893ff8b; the first rule alone (commit f5a29dd) showed
-    no gain on the control sets and was not run against no rules on the policy sets in the same hours."""
+    Measured together with the write check (``_write_check_hook``, named findings with the model ruling) against no
+    rules, in two alternating runs (DeepSeek 4.1 Flash, 3 trials, in-sample: the rules were written from failures on
+    these tasks). Policy sets (87 tasks), strict pass: 64.8% against 56.3% (2026-12-15, 2 SE = 6.1) and 64.4% against
+    53.6% (2026-12-16, 2 SE = 5.8). Control sets (70 tasks): 70.0% against 67.6% and 67.6% against 70.0%, no harm in
+    strict pass or partial score. The runs do not separate the rules from the check. Three of the rules alone (stated
+    values, required consequences, close names; commit 6f8836e) gave 61.3% against 55.2% on the policy sets on
+    2026-12-10. Two more rules (deferred steps, quoted text) were tried in one trial and dropped after the log reading.
+
+    Known side effects: the agent links an SLA to incidents it creates where no request asks for it (57 calls against
+    9 on the policy sets, 9 against 0 on the control sets, 2026-12-16); the pass rate did not drop. "Spelled
+    differently" in the close-names rule made the agent reuse a user whose email differed from the requested one by
+    one character, where the request asked to create the user."""
     if os.environ.get("EOG_WORK_RULES") != "1":
         return ""
     return (Path(__file__).parent / WORK_RULES_FILE).read_text().strip()
@@ -146,6 +153,48 @@ def _finish_review_hook(ctx: "RunContext", run_dir: Path) -> Any:
         raise RuntimeError(
             "EOG_FINISH_REVIEW_OPTS needs a snapshot whose polisys final review has these options: " + str(e)
         ) from e
+
+
+def _write_check_hook(ctx: "RunContext", run_dir: Path) -> Any:
+    """EOG_WRITE_CHECK=1 (experiment, off by default): the check of ``eog_write_check.py`` before each write call. It
+    stops a call once when the request names another allowed value for an argument, or when the call sets an optional
+    argument with a default to a value that nothing states. Each stop is logged in ``write_check.jsonl`` of the task's
+    working folder. EOG_WRITE_CHECK_CONFIRM=1: a model rules on each "named" finding before the call is stopped (is
+    the word about the record this call writes?); the model is the agent's own, or EOG_WRITE_CHECK_MODEL."""
+    from cuga.policy_layer.tool_kind import is_write_tool
+
+    from .eog_write_check import make_hook
+
+    log = Path(run_dir) / "write_check.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+
+    def audit(event: Dict[str, Any]) -> None:
+        with log.open("a") as f:
+            f.write(json.dumps(event, default=str) + "\n")
+
+    # EOG_WRITE_CHECK_KINDS=named limits the check to one kind of finding (comma list; unset is both)
+    kinds = [k for k in os.environ.get("EOG_WRITE_CHECK_KINDS", "").split(",") if k] or None
+    confirm = None
+    if os.environ.get("EOG_WRITE_CHECK_CONFIRM") == "1":
+        from cuga.policy_layer.llm import openai_json_model
+
+        model = os.environ.get("EOG_WRITE_CHECK_MODEL") or ctx.agent_model or os.environ.get("MODEL_NAME")
+        if not model:
+            raise RuntimeError(
+                "EOG_WRITE_CHECK_CONFIRM: no model name (EOG_WRITE_CHECK_MODEL or the agent's MODEL_NAME)"
+            )
+        # 8000: with 2000 an answer after long reasoning came back empty
+        confirm = openai_json_model(model, timeout=90, max_tokens=8000)
+        confirm.component = "write_check"  # its name in the Langfuse trace (langfuse_trace.py)
+    return make_hook(
+        ctx.request,
+        lambda: ctx.system_prompt or "",
+        ctx.tool_specs or [],
+        is_write_tool,
+        audit=audit,
+        kinds=kinds,
+        confirm=confirm,
+    )
 
 
 def _tools_in_run(
@@ -280,8 +329,14 @@ class ItsmAdapter:
         return out
 
     def _hooks(self, parts: "RuntimeParts", ctx: "RunContext") -> Dict[str, Any]:
-        """The policy layer's hooks, plus the final review when EOG_FINISH_REVIEW is set (``_finish_review_hook``)."""
+        """The policy layer's hooks, plus the write check when EOG_WRITE_CHECK is set (``_write_check_hook``) and the
+        final review when EOG_FINISH_REVIEW is set (``_finish_review_hook``)."""
         kw = hooks_kwarg(parts)
+        if os.environ.get("EOG_WRITE_CHECK") == "1":
+            kw = {
+                "hooks": list(kw.get("hooks") or [])
+                + [_write_check_hook(ctx, Path(getattr(ctx, "out_dir", None) or self.run_dir))]
+            }
         if os.environ.get("EOG_FINISH_REVIEW") == "1":
             kw = {
                 "hooks": list(kw.get("hooks") or [])

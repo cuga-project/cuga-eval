@@ -2269,6 +2269,35 @@ def test_eog_work_rules_are_off_by_default_and_come_from_the_file(monkeypatch):
     assert with_note("POLICY", text) == "POLICY\n\n" + text
 
 
+def test_the_eog_write_check_hook_is_added_only_with_the_switch(monkeypatch, tmp_path):
+    """EOG_WRITE_CHECK=1 adds the hook of ``_write_check_hook`` after the policy layer's hooks; without the value 1 the
+    adapter's hooks are the policy layer's alone."""
+    from types import SimpleNamespace
+
+    from policy_eval.harness.adapters import itsm
+
+    made = []
+
+    def stand_in(ctx, run_dir):
+        made.append(Path(run_dir))
+        return "WRITE_CHECK"
+
+    monkeypatch.setattr(itsm, "_write_check_hook", stand_in)
+    monkeypatch.delenv("EOG_FINISH_REVIEW", raising=False)
+    adapter = itsm.ItsmAdapter(run_dir=tmp_path)
+    ctx = SimpleNamespace(out_dir=None)
+    for value in (None, "", "0", "true"):
+        monkeypatch.delenv("EOG_WRITE_CHECK", raising=False)
+        if value is not None:
+            monkeypatch.setenv("EOG_WRITE_CHECK", value)
+        assert adapter._hooks(SimpleNamespace(hooks=[]), ctx) == {}
+        assert adapter._hooks(SimpleNamespace(hooks=["LAYER"]), ctx) == {"hooks": ["LAYER"]}
+    assert made == []
+    monkeypatch.setenv("EOG_WRITE_CHECK", "1")
+    assert adapter._hooks(SimpleNamespace(hooks=["LAYER"]), ctx) == {"hooks": ["LAYER", "WRITE_CHECK"]}
+    assert made == [tmp_path]
+
+
 # -- policy checks that could not be made ---------------------------------------------------------------------------------
 
 
