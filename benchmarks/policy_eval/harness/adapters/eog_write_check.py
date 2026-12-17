@@ -1,29 +1,27 @@
 """EOG_WRITE_CHECK=1 (experiment, off by default): a check of the argument values of a write call, before it runs.
 
-Two findings, both decided by code from the request, the policy text and the tool's schema:
+One finding, in two steps. Code finds the exact part from the request and the tool's schema: the request uses a word
+that is an allowed value of an argument, the call passes another value for that argument, and the value it passes is
+not a word of the request. ("Report to the customer ..." with ``type=update``.) A word that stands next to the name
+of another argument with the same list of values belongs to that argument. Narrowed after an offline replay on the
+policy and control sets (2026-12-13): only when the request names exactly one other value of the argument's list, and
+not on a call that changes an existing record (``CHANGES``).
 
-- ``named``: the request uses a word that is an allowed value of an argument, the call passes another value for that
-  argument, and the value it passes is not a word of the request. ("Report to the customer ..." with ``type=update``.)
-  A word that stands next to the name of another argument with the same list of values belongs to that argument.
-  Narrowed after an offline replay on the policy and control sets (2026-12-13): only when the request names exactly
-  one other value of the argument's list, and not on a call that changes an existing record (``CHANGES``).
-- ``unstated``: the call sets an optional argument that has a default to another value, and that value is neither a
-  word of the request nor written near the argument's name in the policy. (``status=sent`` where nothing states it.)
+A model then rules on the finding, always: whether a word is about the record that the call writes is a question of
+meaning, and a word match does not answer it. The model copies the clause that holds the word and says what the word
+describes there. Code checks only that the clause is copied from the request and holds the word. The finding stands
+on the answer ``this_call``; on ``other``, ``unclear``, a clause that is not copied or a failed model call, the call
+runs unstopped and the ruling is logged (outcome ``dismissed``). Without the ruling, in the single trial of 2026-12-14
+(launch_g10), the agent changed a correct value to a wrong one after three stops; in each the word of the request
+belonged to another record ("the case is in progress", for a task that the call creates) or was the verb of another
+step ("update the case", for the type of a notification).
 
-A call with a finding is stopped once, with a note that names the argument and both values. The agent decides: the
-same call made again runs, and so does a changed one. A finding the agent kept is not raised again in the run.
+A call with a finding that stands is stopped once, with a note that names the argument and both values. The agent
+decides: the same call made again runs, and so does a changed one. A finding the agent kept is not raised again in
+the run. The check asks and never rewrites a call.
 
-The code does not decide meaning. It matches whole words against schema values, so it can raise a finding that is
-wrong (a word of the request that is a value by accident); that is why it asks and never rewrites a call.
-
-``confirm`` (EOG_WRITE_CHECK_CONFIRM=1): a model rules on each ``named`` finding before the call is stopped. In the
-single trial of 2026-12-14 (launch_g10) the agent changed a correct value to a wrong one after three stops; in each
-the word of the request belonged to another record ("the case is in progress", for a task that the call creates) or
-was the verb of another step ("update the case", for the type of a notification). Whether a word is about the record
-that the call writes is a question of meaning, so a model answers it: it copies the clause that holds the word and
-says what the word describes there. Code checks only that the clause is copied from the request and holds the word.
-The finding stands on the answer ``this_call``; on ``other``, ``unclear``, a clause that is not copied or a failed
-model call, the call runs unstopped and the ruling is logged (outcome ``dismissed``).
+A second finding (an optional argument set to a value that neither the request nor the policy states) was removed on
+2026-12-17: it decided by text distance whether the policy states a value, and it lowered the score when measured.
 """
 
 from __future__ import annotations
@@ -33,7 +31,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional
 
 MIN_VALUE_LEN = 3  # shorter allowed values ("no", "uk") are too likely to be a word by accident
-NEAR = 60  # characters around the argument's name in the policy in which a value counts as stated for it
+NEAR = 60  # characters around a word of the request in which the name of another argument claims the word
 # A call that changes an existing record gets no ``named`` finding: a request about a change often names the old state
 # or the state of another record ("the case is new; move it to pending").
 CHANGES = ("update_", "set_", "change_", "modify_", "edit_")
@@ -41,10 +39,6 @@ CHANGES = ("update_", "set_", "change_", "modify_", "edit_")
 NAMED = (
     'the request uses the word "{word}", and "{value}" is an allowed value of `{arg}`; the call passes "{given}". '
     'If the request means `{arg}` = "{value}", make the call again with that value.'
-)
-UNSTATED = (
-    '`{arg}` is optional (default "{default}"); the call sets it to "{given}", which neither the request nor the '
-    "policy states for it. Leave `{arg}` out unless the request or the policy asks for a value."
 )
 HEAD = "This {tool} call has not run yet. Check its arguments against the request:"
 TAIL = "If the call is right as it is, make the same call again and it will run."
@@ -63,16 +57,6 @@ def allowed_values(prop: Dict[str, Any]) -> List[str]:
         return [v for v in enum if isinstance(v, str)]
     m = re.search(r"\(([a-z][a-z_-]*(?:, ?[a-z][a-z_-]*)+)\)", str(prop.get("description") or ""))
     return [v.strip() for v in m.group(1).split(",")] if m else []
-
-
-def default_of(prop: Dict[str, Any]) -> Optional[str]:
-    """The default of a schema property: ``default``, or "default: x" / "defaults to 'x'" in its description."""
-    if not isinstance(prop, dict):
-        return None
-    if isinstance(prop.get("default"), str):
-        return prop["default"]
-    m = re.search(r"[Dd]efaults? ?(?:to|:)? ?'?([a-z][a-z_-]*)'?", str(prop.get("description") or ""))
-    return m.group(1) if m else None
 
 
 def word_pattern(value: str) -> "re.Pattern[str]":
@@ -101,28 +85,16 @@ def names_for(value: str, arg: str, request: str, props: Dict[str, Any]) -> List
     return out
 
 
-def stated_near(value: str, name: str, policy: str) -> bool:
-    """The policy writes the value within NEAR characters of the argument's name."""
-    for m in re.finditer(
-        re.escape(name.replace("_", " ")).replace(r"\ ", r"[ _]"), policy or "", re.IGNORECASE
-    ):
-        if uses(value, policy[max(0, m.start() - NEAR) : m.end() + NEAR]):
-            return True
-    return False
-
-
 def findings(
     request: str,
-    policy: str,
     args: Dict[str, Any],
     schema: Dict[str, Any],
     tool: str = "",
     narrow: bool = True,
 ) -> List[Dict[str, Any]]:
     """The findings of one call. ``schema`` is the tool's input schema. ``narrow=False`` gives the first version of the
-    ``named`` finding (any other named value, on any write call); it is kept for the offline replay only."""
+    finding (any other named value, on any write call); it is kept for the offline replay only."""
     props = (schema or {}).get("properties") or {}
-    required = set((schema or {}).get("required") or [])
     passed = {a: v for a, v in (args or {}).items() if isinstance(v, str) and v}
     out: List[Dict[str, Any]] = []
     for arg, given in passed.items():
@@ -143,16 +115,6 @@ def findings(
                     )
             if named and (len(named) == 1 or not narrow):
                 out.append(named[0])
-        default = default_of(prop)
-        if (
-            arg not in required
-            and default is not None
-            and given != default
-            and not in_request
-            and not stated_near(given, arg, policy)
-            and not any(f["arg"] == arg for f in out)
-        ):
-            out.append({"kind": "unstated", "arg": arg, "given": given, "default": default})
     return out
 
 
@@ -198,7 +160,7 @@ def confirm_finding(
     args: Dict[str, Any],
     f: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """The model's ruling on one ``named`` finding: ``{"about", "clause", "describes"}``. ``about`` is ``this_call``
+    """The model's ruling on one finding: ``{"about", "clause", "describes"}``. ``about`` is ``this_call``
     only when the model says so and the clause it gives is copied from the request and holds the word; anything else
     (also a failed call or an answer that is no JSON) is ``other`` or ``unclear`` and the finding is dropped."""
     user = CONFIRM_USER.format(
@@ -242,7 +204,7 @@ def confirm_finding(
 def note(tool: str, found: List[Dict[str, Any]]) -> str:
     lines = [HEAD.format(tool=tool)]
     for f in found:
-        lines.append("- " + (NAMED if f["kind"] == "named" else UNSTATED).format(**f))
+        lines.append("- " + NAMED.format(**f))
     lines.append(TAIL)
     return "\n".join(lines)
 
@@ -253,22 +215,19 @@ def call_key(tool: str, args: Dict[str, Any]) -> str:
 
 def make_hook(
     request: str,
-    policy_fn: Callable[[], str],
     tool_specs: List[Dict[str, Any]],
     is_write: Callable[[str], bool],
+    confirm: Callable[[str, str], str],
     audit: Optional[Callable[[Dict[str, Any]], None]] = None,
     max_blocks: int = 6,
     max_findings: int = 3,
-    kinds: Optional[List[str]] = None,
-    confirm: Optional[Callable[[str, str], str]] = None,
 ) -> Any:
     """The hook object. A call is stopped once; made again unchanged it runs, and its findings are then kept for the
     rest of the run. At most ``max_blocks`` calls are stopped in a run, for at most ``max_findings`` different
     (tool, argument, value): several calls of one turn with the same mistake are all stopped, a run with many
-    different findings is not held up. ``kinds`` limits the check to the named kinds of finding ("named",
-    "unstated"); None is both. ``confirm`` is a model ``call(system, user) -> str``: with it a ``named`` finding stops
-    a call only after the model ruled that the word is about the record this call writes (``confirm_finding``). A
-    finding it dismissed is not asked about again in the run."""
+    different findings is not held up. ``confirm`` is a model ``call(system, user) -> str``; it is required: a finding
+    stops a call only after the model ruled that the word is about the record this call writes
+    (``confirm_finding``). A finding it dismissed is not asked about again in the run."""
     from cuga.policy_layer.hooks import AgentHooks, HookResult
 
     specs = {s["name"]: s for s in tool_specs or [] if isinstance(s, dict) and s.get("name")}
@@ -280,7 +239,7 @@ def make_hook(
             self.seen: List[str] = []  # calls that were stopped
             self.kept: List[tuple] = []  # findings the agent kept by making the same call again
             self.raised: List[tuple] = []  # distinct (tool, argument, value) raised so far
-            self.dismissed: List[tuple] = []  # ``named`` findings the model ruled out
+            self.dismissed: List[tuple] = []  # findings the model ruled out
             self.records: List[Dict[str, Any]] = []
 
         def session_start(self, thread_id: Optional[str]) -> None:
@@ -293,9 +252,7 @@ def make_hook(
         def before_tool_call(self, tool: str, args: Dict[str, Any]) -> Any:
             if not is_write(tool) or tool not in schemas:
                 return None
-            found = findings(self.request, policy_fn() or "", args, schemas[tool], tool)
-            if kinds:
-                found = [f for f in found if f["kind"] in kinds]
+            found = findings(self.request, args, schemas[tool], tool)
             marks = [(tool, f["arg"], f["given"]) for f in found]
             key = call_key(tool, args)
             if key in self.seen:
@@ -308,11 +265,10 @@ def make_hook(
             ]
             if not found or len(self.seen) >= max_blocks or len(self.raised) + len(new) > max_findings:
                 return None
-            if confirm is not None:
-                found = self._confirmed(tool, args, found)
-                new = [m for m in new if any(m == (tool, f["arg"], f["given"]) for f in found)]
-                if not found:
-                    return None
+            found = self._confirmed(tool, args, found)
+            new = [m for m in new if any(m == (tool, f["arg"], f["given"]) for f in found)]
+            if not found:
+                return None
             self.raised += new
             self.seen.append(key)
             self._log("stopped", tool, found)
@@ -324,9 +280,6 @@ def make_hook(
             """The findings that stand after the model's ruling; the others are logged and not raised again."""
             stand, out = [], []
             for f in found:
-                if f["kind"] != "named":
-                    stand.append(f)
-                    continue
                 f["ruling"] = confirm_finding(
                     confirm, self.request, tool, str(specs[tool].get("description") or ""), args, f
                 )

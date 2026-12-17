@@ -35,8 +35,8 @@ LEVELS = {
 }
 
 
-def kinds(request, args, schema=MESSAGE, policy=""):
-    return [(f["kind"], f["arg"]) for f in wc.findings(request, policy, args, schema)]
+def kinds(request, args, schema=MESSAGE):
+    return [(f["kind"], f["arg"]) for f in wc.findings(request, args, schema)]
 
 
 def test_a_word_of_the_request_that_is_an_allowed_value():
@@ -54,32 +54,10 @@ def test_the_passed_value_is_a_word_of_the_request():
     assert kinds(request, {"ticket_id": "T-7", "kind": "notice"}) == []
 
 
-def test_an_optional_argument_with_a_default():
-    assert kinds("Send a notice on T-7.", {"ticket_id": "T-7", "kind": "notice", "state": "posted"}) == [
-        ("unstated", "state")
-    ]
-    assert kinds("Send a notice on T-7.", {"ticket_id": "T-7", "kind": "notice"}) == []
-    assert kinds("Send a notice on T-7.", {"ticket_id": "T-7", "kind": "notice", "state": "waiting"}) == []
-    assert (
-        kinds(
-            "Send a notice on T-7 and record it as posted.",
-            {"ticket_id": "T-7", "kind": "notice", "state": "posted"},
-        )
-        == []
-    )
-    policy = (
-        "Messages are posted to the board each night. A message to an owner gets the state posted at once."
-    )
-    assert (
-        kinds(
-            "Send a notice on T-7.", {"ticket_id": "T-7", "kind": "notice", "state": "posted"}, policy=policy
-        )
-        == []
-    )
-    far = "A message is posted to the board each night." + " x" * 60 + " The state of a ticket is kept."
-    assert kinds(
-        "Send a notice on T-7.", {"ticket_id": "T-7", "kind": "notice", "state": "posted"}, policy=far
-    ) == [("unstated", "state")]
+def test_an_optional_argument_with_a_default_gets_no_finding():
+    """The removed second finding: a value that nothing states is not this check's business."""
+    assert kinds("Send a notice on T-7.", {"ticket_id": "T-7", "kind": "notice", "state": "posted"}) == []
+    assert kinds("Add the entry.", {"label": "starred"}, LEVELS) == []
 
 
 def test_two_arguments_with_one_list_of_values():
@@ -96,21 +74,15 @@ def test_the_named_finding_is_narrow():
     one = "Send warnings to both owners of T-7."
 
     def found(tool):
-        return [
-            f["kind"] for f in wc.findings(one, "", {"ticket_id": "T-7", "kind": "notice"}, MESSAGE, tool)
-        ]
+        return [f["kind"] for f in wc.findings(one, {"ticket_id": "T-7", "kind": "notice"}, MESSAGE, tool)]
 
     assert found("send_message") == ["named"] and found("update_message") == []
-    wide = wc.findings(
-        two, "", {"ticket_id": "T-7", "kind": "notice"}, MESSAGE, "update_message", narrow=False
-    )
+    wide = wc.findings(two, {"ticket_id": "T-7", "kind": "notice"}, MESSAGE, "update_message", narrow=False)
     assert [f["kind"] for f in wide] == ["named"]
 
 
-def test_values_and_default_from_a_description():
+def test_values_from_a_description():
     assert wc.allowed_values(LEVELS["properties"]["label"]) == ["plain", "starred", "pinned"]
-    assert wc.default_of(LEVELS["properties"]["label"]) == "plain"
-    assert kinds("Add the entry.", {"label": "starred"}, LEVELS) == [("unstated", "label")]
     assert kinds("Add the entry, pinned.", {"label": "starred"}, LEVELS) == [("named", "label")]
 
 
@@ -123,17 +95,9 @@ def test_free_text_and_unlisted_values_are_left_alone():
 
 
 def test_the_note_names_the_argument_and_both_values():
-    found = wc.findings(
-        "Send warnings on T-7.", "", {"ticket_id": "T-7", "kind": "notice", "state": "posted"}, MESSAGE
-    )
+    found = wc.findings("Send warnings on T-7.", {"ticket_id": "T-7", "kind": "notice"}, MESSAGE)
     text = wc.note("send_message", found)
-    assert (
-        "`kind`" in text
-        and '"warning"' in text
-        and '"notice"' in text
-        and "`state`" in text
-        and '"waiting"' in text
-    )
+    assert "`kind`" in text and '"warning"' in text and '"notice"' in text
 
 
 ONE = "The pump of T-3 gave a warning last week. Send the owner of T-7 a note that it is fixed."
@@ -141,7 +105,7 @@ BAD = {"ticket_id": "T-7", "kind": "notice"}
 
 
 def ruling(answer, request=ONE):
-    found = wc.findings(request, "", BAD, MESSAGE, "send_message")
+    found = wc.findings(request, BAD, MESSAGE, "send_message")
     assert [f["kind"] for f in found] == ["named"]
     model = answer if callable(answer) else (lambda system, user: answer)
     return wc.confirm_finding(model, request, "send_message", "Send a message on a ticket.", BAD, found[0])
@@ -178,13 +142,9 @@ def test_a_failed_ruling_stops_no_call():
 
 
 def hook(confirm, log):
-    import pytest
-
     pytest.importorskip("cuga.policy_layer.hooks")
     spec = {"name": "send_message", "description": "Send a message on a ticket.", "inputSchema": MESSAGE}
-    return wc.make_hook(
-        ONE, lambda: "", [spec], lambda tool: True, audit=log.append, kinds=["named"], confirm=confirm
-    )
+    return wc.make_hook(ONE, [spec], lambda tool: True, confirm, audit=log.append)
 
 
 def test_the_hook_stops_only_a_confirmed_finding():
@@ -213,3 +173,12 @@ def test_the_hook_stops_only_a_confirmed_finding():
     assert [e["outcome"] for e in log] == ["stopped", "kept"] and log[0]["findings"][0]["ruling"][
         "about"
     ] == "this_call"
+
+
+def test_the_hook_has_no_setting_without_a_ruling():
+    """A word match alone stops no call: the model is a required argument, and nothing selects kinds of finding."""
+    import inspect
+
+    params = inspect.signature(wc.make_hook).parameters
+    assert params["confirm"].default is inspect.Parameter.empty
+    assert "kinds" not in params and "policy_fn" not in params

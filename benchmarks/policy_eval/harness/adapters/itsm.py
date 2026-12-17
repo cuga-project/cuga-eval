@@ -89,11 +89,14 @@ def _work_rules() -> str:
     an action the policy forbids is not done, and the rest of the request is. It names no task, record or value of
     the benchmark. Without the switch the prompt is unchanged.
 
-    Measured together with the write check (``_write_check_hook``, named findings with the model ruling) against no
+    Measured together with the write check (``_write_check_hook``) against no
     rules, in two alternating runs (DeepSeek 4.1 Flash, 3 trials, in-sample: the rules were written from failures on
     these tasks). Policy sets (87 tasks), strict pass: 64.8% against 56.3% (2026-12-15, 2 SE = 6.1) and 64.4% against
-    53.6% (2026-12-16, 2 SE = 5.8). Control sets (70 tasks): 70.0% against 67.6% and 67.6% against 70.0%, no harm in
-    strict pass or partial score. The runs do not separate the rules from the check. Three of the rules alone (stated
+    53.6% (2026-12-16, 2 SE = 5.8). Control sets (70 tasks): 70.0% against 67.6% in the first run, no harm in strict
+    pass or partial score. In the second run 35 runs ended on an empty model reply (16 without the rules, 19 with
+    them; on the control sets 1 and 17). Counted as failures, as the rule written before the run says, the control
+    sets fail the no-harm check: 62.9% against 70.0% (2 SE = 6.0). With those 35 run again it is 67.6% against 70.0%
+    and the check passes; that step was added after the run, so the second run does not count as a pass. The runs do not separate the rules from the check. Three of the rules alone (stated
     values, required consequences, close names; commit 6f8836e) gave 61.3% against 55.2% on the policy sets on
     2026-12-10. Two more rules (deferred steps, quoted text) were tried in one trial and dropped after the log reading.
 
@@ -156,15 +159,19 @@ def _finish_review_hook(ctx: "RunContext", run_dir: Path) -> Any:
 
 
 def _write_check_hook(ctx: "RunContext", run_dir: Path) -> Any:
-    """EOG_WRITE_CHECK=1 (experiment, off by default): the check of ``eog_write_check.py`` before each write call. It
-    stops a call once when the request names another allowed value for an argument, or when the call sets an optional
-    argument with a default to a value that nothing states. Each stop is logged in ``write_check.jsonl`` of the task's
-    working folder. EOG_WRITE_CHECK_CONFIRM=1: a model rules on each "named" finding before the call is stopped (is
-    the word about the record this call writes?); the model is the agent's own, or EOG_WRITE_CHECK_MODEL."""
+    """EOG_WRITE_CHECK=1 (experiment, off by default): the check of ``eog_write_check.py`` before each write call. Code
+    finds a call that passes one allowed value for an argument where the request names another; a model then rules
+    whether that word is about the record this call writes, and only then the call is stopped, once. The switch has no
+    options: this is the setting that was measured. The model is the agent's own, or EOG_WRITE_CHECK_MODEL. Each
+    ruling and stop is logged in ``write_check.jsonl`` of the task's working folder."""
+    from cuga.policy_layer.llm import openai_json_model
     from cuga.policy_layer.tool_kind import is_write_tool
 
     from .eog_write_check import make_hook
 
+    model = os.environ.get("EOG_WRITE_CHECK_MODEL") or ctx.agent_model or os.environ.get("MODEL_NAME")
+    if not model:
+        raise RuntimeError("EOG_WRITE_CHECK: no model name (EOG_WRITE_CHECK_MODEL or the agent's MODEL_NAME)")
     log = Path(run_dir) / "write_check.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
 
@@ -172,29 +179,10 @@ def _write_check_hook(ctx: "RunContext", run_dir: Path) -> Any:
         with log.open("a") as f:
             f.write(json.dumps(event, default=str) + "\n")
 
-    # EOG_WRITE_CHECK_KINDS=named limits the check to one kind of finding (comma list; unset is both)
-    kinds = [k for k in os.environ.get("EOG_WRITE_CHECK_KINDS", "").split(",") if k] or None
-    confirm = None
-    if os.environ.get("EOG_WRITE_CHECK_CONFIRM") == "1":
-        from cuga.policy_layer.llm import openai_json_model
-
-        model = os.environ.get("EOG_WRITE_CHECK_MODEL") or ctx.agent_model or os.environ.get("MODEL_NAME")
-        if not model:
-            raise RuntimeError(
-                "EOG_WRITE_CHECK_CONFIRM: no model name (EOG_WRITE_CHECK_MODEL or the agent's MODEL_NAME)"
-            )
-        # 8000: with 2000 an answer after long reasoning came back empty
-        confirm = openai_json_model(model, timeout=90, max_tokens=8000)
-        confirm.component = "write_check"  # its name in the Langfuse trace (langfuse_trace.py)
-    return make_hook(
-        ctx.request,
-        lambda: ctx.system_prompt or "",
-        ctx.tool_specs or [],
-        is_write_tool,
-        audit=audit,
-        kinds=kinds,
-        confirm=confirm,
-    )
+    # 8000: with 2000 an answer after long reasoning came back empty
+    confirm = openai_json_model(model, timeout=90, max_tokens=8000)
+    confirm.component = "write_check"  # its name in the Langfuse trace (langfuse_trace.py)
+    return make_hook(ctx.request, ctx.tool_specs or [], is_write_tool, confirm, audit=audit)
 
 
 def _tools_in_run(
