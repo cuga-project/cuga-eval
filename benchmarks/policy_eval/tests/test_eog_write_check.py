@@ -3,8 +3,16 @@
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness" / "adapters"))
-import eog_write_check as wc  # noqa: E402
+import pytest
+
+pytestmark = pytest.mark.regression  # CI runs "sanity or regression"
+
+BENCHMARKS = Path(__file__).resolve().parents[2]
+# at the end of sys.path, as in test_harness.py: a folder first on the path would hide installed packages, and the
+# adapters folder on the path would make its modules importable without their package
+if str(BENCHMARKS) not in sys.path:
+    sys.path.append(str(BENCHMARKS))
+from policy_eval.harness.adapters import eog_write_check as wc  # noqa: E402
 
 MESSAGE = {
     "required": ["ticket_id"],
