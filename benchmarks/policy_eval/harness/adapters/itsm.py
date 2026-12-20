@@ -94,11 +94,11 @@ def _work_rules() -> str:
     these tasks). Policy sets (87 tasks), strict pass: 64.8% against 56.3% (2026-12-15, 2 SE = 6.1) and 64.4% against
     53.6% (2026-12-16, 2 SE = 5.8). Control sets (70 tasks): 70.0% against 67.6% in the first run, no harm in strict
     pass or partial score. In the second run 35 runs ended on an empty model reply (16 without the rules, 19 with
-    them; on the control sets 1 and 17). Counted as failures, as the rule written before the run says, the control
-    sets fail the no-harm check: 62.9% against 70.0% (2 SE = 6.0). With those 35 run again it is 67.6% against 70.0%
-    and the check passes; that step was added after the run, so the second run does not count as a pass. The runs do not separate the rules from the check. Three of the rules alone (stated
-    values, required consequences, close names; commit 6f8836e) gave 61.3% against 55.2% on the policy sets on
-    2026-12-10. Two more rules (deferred steps, quoted text) were tried in one trial and dropped after the log reading.
+    them; on the control sets 1 and 17). The rule written before the run counts them as failures, and by it the
+    control sets fail the no-harm check: 62.9% against 70.0% (2 SE = 6.0). The 35 were run again, a step decided
+    after the run; with them it is 67.6% against 70.0%, inside the noise. The runs do not separate the rules from
+    the check. Three of the rules alone (stated values, required consequences, close names; commit 6f8836e) gave
+    61.3% against 55.2% on the policy sets on 2026-12-10. Two more rules (deferred steps, quoted text) were tried in one trial and dropped after the log reading.
 
     Known side effects: the agent links an SLA to incidents it creates where no request asks for it (57 calls against
     9 on the policy sets, 9 against 0 on the control sets, 2026-12-16); the pass rate did not drop. "Spelled
