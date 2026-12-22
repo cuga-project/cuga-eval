@@ -562,6 +562,16 @@ SPECS = [
         "heldout",
         "file",
     ),
+    S(  # all 600 public tasks (100 per domain, the simple domain excluded), 2026-12-07: CUGA alone and CUGA + polisys on
+        # the whole benchmark; its failures were traced, so it is a tuning set
+        "ab-full600",
+        "automationbench",
+        f"{AB}/policy_full600.json",
+        "tasks",
+        "task",
+        "tuning",
+        "file",
+    ),
     S(  # the 88 added tasks of ab-policy-rep178 alone: they were run, and no method was tuned on them
         "ab-policy-rep178-added",
         "automationbench",

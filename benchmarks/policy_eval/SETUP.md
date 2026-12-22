@@ -281,6 +281,33 @@ SNAP=$SNAP ARMS="CUGA CUGAp Live FcV" RULES=/path/to/rules HARNESS_PYTHON=$HARNE
 `paired_trials.py` prints, per pair, the difference with its standard error, a p-value and the no-harm check of
 AGENTS.md. 178 tasks x 3 trials x 3 arms take about 6 hours at 90 model calls per minute.
 
+## AutomationBench on all 600 tasks: the task tool list and the base fixes
+
+Set `ab-full600` (all 600 public tasks; a tuning set, its failures were traced), DeepSeek-V4.1-Flash, 1 trial per run,
+the Live switches above plus the switches below. Each is off by default; with all of them off a run is as before.
+
+| Switch | Default | What it does | Arm |
+|---|---|---|---|
+| `AB_TOOLSET=limited_zapier` | `full` | The agent gets the task's own tool list, not every tool | tool list |
+| `AB_LISTING_TOOLSET=full` | the agent's tool set | The listing, the records index and the decision check read the records with the tools of all apps; the agent's tools do not change | tool list |
+| profile `experiments/ab-levels-b1-wait300` | – | The first model call waits up to 300 s, not 120 s, for the rules the listing finds | tool list |
+| profile `experiments/ab-levels-b1-wait300-authority` | – | The 300 s wait, and the listing's authority fields (`authority.listing_authority`): a note on one record is not a rule, a proposal nobody decided is not in force | base |
+| `AB_CALC_TOOL=1` | off | A `calc` tool for dates, day counts and sums, at the task's world time (`helpers/calc_tool.py`: an expression evaluator for a small part of Python; it runs no code). The measured runs used an earlier version that ran the code in a Python process | base |
+| `AB_NO_PROGRESS=10` | off | A note after 10 calls in a row of one tool that failed or found nothing (polisys `NoProgressHooks`) | base |
+| `AB_FINISH_POLICY_QUOTES=1` | off | The final review (`AB_FINISH_REVIEW=1`) also keeps an item quoted from the found company policy | base |
+
+| Arm, compared with the earlier setup (55.8% strict, 1 run) | Strict pass | Agent tokens / task | No-harm check |
+|---|---|---|---|
+| Tool list: `AB_TOOLSET=limited_zapier` + `AB_LISTING_TOOLSET=full` | 58.2% (+2.3, SE 1.6, not shown) | 176k (was 333k, −47%) | ok |
+| The same without `AB_LISTING_TOOLSET` (the listing found no records in 115 tasks) | 47.5% | – | – |
+| Base: calculator, no-progress note, policy quotes, 300 s wait, listing authority | 58.5%, mean of 7 runs (56.3–60.3) | – | ok (partial, guardrail breaks) |
+
+The 300 s wait alone: +7.8 points strict (SE 4.7) on the 51 tasks where the 120 s wait ended before the rules came.
+The measured runs also had general agent rules files and an app gate that are not in this repository; removing the
+rules files measured −0.8 (SE 1.0). The base arm needs a polisys with `experimental/guidance/no_progress.py`,
+`FinishReviewHooks(policy_quotes=...)` and `authority.listing_authority`; with an older polisys these switches stop the
+task at setup.
+
 ## Other checkouts the code can read
 
 - `TAU2_WORKTREE`: the cuga-eval checkout with tau2-bench, for the τ² adapter and set builder (default `~/dev/cuga-eval-tau2`).
