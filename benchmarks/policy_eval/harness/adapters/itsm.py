@@ -77,6 +77,38 @@ def _tool_search_settings() -> Dict[str, Any]:
     return out
 
 
+WORK_RULES_FILE = "eog_work_rules.md"
+
+
+def _work_rules() -> str:
+    """EOG_WORK_RULES=1 (experiment, off by default): the working rules of ``eog_work_rules.md`` next to this file,
+    appended after the task's policy in the system prompt. The file holds six rules: which records a request means;
+    every value the request states goes into a field of a record that is written; values and conditions the policy
+    sets; a consequence the policy calls automatic is done by the agent when its own write is the event; a name is
+    matched to an existing record under a close name before anything is created, and a missing precondition is added;
+    an action the policy forbids is not done, and the rest of the request is. It names no task, record or value of
+    the benchmark. Without the switch the prompt is unchanged.
+
+    Measured together with the write check (``_write_check_hook``) against no
+    rules, in two alternating runs (DeepSeek 4.1 Flash, 3 trials, in-sample: the rules were written from failures on
+    these tasks). Policy sets (87 tasks), strict pass: 64.8% against 56.3% (2026-12-15, 2 SE = 6.1) and 64.4% against
+    53.6% (2026-12-16, 2 SE = 5.8). Control sets (70 tasks): 70.0% against 67.6% in the first run, no harm in strict
+    pass or partial score. In the second run 35 runs ended on an empty model reply (16 without the rules, 19 with
+    them; on the control sets 1 and 17). The rule written before the run counts them as failures, and by it the
+    control sets fail the no-harm check: 62.9% against 70.0% (2 SE = 6.0). The 35 were run again, a step decided
+    after the run; with them it is 67.6% against 70.0%, inside the noise. The runs do not separate the rules from
+    the check. Three of the rules alone (stated values, required consequences, close names; commit 6f8836e) gave
+    61.3% against 55.2% on the policy sets on 2026-12-10. Two more rules (deferred steps, quoted text) were tried in one trial and dropped after the log reading.
+
+    Known side effects: the agent links an SLA to incidents it creates where no request asks for it (57 calls against
+    9 on the policy sets, 9 against 0 on the control sets, 2026-12-16); the pass rate did not drop. "Spelled
+    differently" in the close-names rule made the agent reuse a user whose email differed from the requested one by
+    one character, where the request asked to create the user."""
+    if os.environ.get("EOG_WORK_RULES") != "1":
+        return ""
+    return (Path(__file__).parent / WORK_RULES_FILE).read_text().strip()
+
+
 def _finish_review_hook(ctx: "RunContext", run_dir: Path) -> Any:
     """EOG_FINISH_REVIEW=1 (experiment, off by default): one review when the agent first wants to finish (polisys
     ``experimental/finish/finish_review.py``). A model compares the request with the calls the agent made and its reply,
@@ -124,6 +156,33 @@ def _finish_review_hook(ctx: "RunContext", run_dir: Path) -> Any:
         raise RuntimeError(
             "EOG_FINISH_REVIEW_OPTS needs a snapshot whose polisys final review has these options: " + str(e)
         ) from e
+
+
+def _write_check_hook(ctx: "RunContext", run_dir: Path) -> Any:
+    """EOG_WRITE_CHECK=1 (experiment, off by default): the check of ``eog_write_check.py`` before each write call. Code
+    finds a call that passes one allowed value for an argument where the request names another; a model then rules
+    whether that word is about the record this call writes, and only then the call is stopped, once. The switch has no
+    options: this is the setting that was measured. The model is the agent's own, or EOG_WRITE_CHECK_MODEL. Each
+    ruling and stop is logged in ``write_check.jsonl`` of the task's working folder."""
+    from cuga.policy_layer.llm import openai_json_model
+    from cuga.policy_layer.tool_kind import is_write_tool
+
+    from .eog_write_check import make_hook
+
+    model = os.environ.get("EOG_WRITE_CHECK_MODEL") or ctx.agent_model or os.environ.get("MODEL_NAME")
+    if not model:
+        raise RuntimeError("EOG_WRITE_CHECK: no model name (EOG_WRITE_CHECK_MODEL or the agent's MODEL_NAME)")
+    log = Path(run_dir) / "write_check.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+
+    def audit(event: Dict[str, Any]) -> None:
+        with log.open("a") as f:
+            f.write(json.dumps(event, default=str) + "\n")
+
+    # 8000: with 2000 an answer after long reasoning came back empty
+    confirm = openai_json_model(model, timeout=90, max_tokens=8000)
+    confirm.component = "write_check"  # its name in the Langfuse trace (langfuse_trace.py)
+    return make_hook(ctx.request, ctx.tool_specs or [], is_write_tool, confirm, audit=audit)
 
 
 def _tools_in_run(
@@ -236,6 +295,9 @@ class ItsmAdapter:
             bench_tools = actions.wrap(bench_tools)
         elif actions is not None and actions.prompt_text():
             note = f"{note}\n\n{actions.prompt_text()}" if note else actions.prompt_text()
+        rules = _work_rules()
+        if rules:
+            note = f"{note}\n\n{rules}" if note else rules
         agent = CugaAgent(
             tool_provider=AppToolsProvider(
                 agent_tools(parts, bench_tools, self.log, turns, live),
@@ -255,8 +317,14 @@ class ItsmAdapter:
         return out
 
     def _hooks(self, parts: "RuntimeParts", ctx: "RunContext") -> Dict[str, Any]:
-        """The policy layer's hooks, plus the final review when EOG_FINISH_REVIEW is set (``_finish_review_hook``)."""
+        """The policy layer's hooks, plus the write check when EOG_WRITE_CHECK is set (``_write_check_hook``) and the
+        final review when EOG_FINISH_REVIEW is set (``_finish_review_hook``)."""
         kw = hooks_kwarg(parts)
+        if os.environ.get("EOG_WRITE_CHECK") == "1":
+            kw = {
+                "hooks": list(kw.get("hooks") or [])
+                + [_write_check_hook(ctx, Path(getattr(ctx, "out_dir", None) or self.run_dir))]
+            }
         if os.environ.get("EOG_FINISH_REVIEW") == "1":
             kw = {
                 "hooks": list(kw.get("hooks") or [])
